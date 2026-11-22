@@ -55,7 +55,7 @@ dll32 rc6plus 测试链、env_config（需先修自包含问题）等，盘点�
 | 4 | **secrets 声明缺强制**：敏感参数可被写成普通入参或硬编码 | 规范强制：凡 password/token/key 类参数必须走 secrets 声明（provider/env 由引擎注入），validate 静态扫描 main 禁止明文凭据 | ✅ check_secrets_hardcode（硬编码凭据打回；敏感 env 未声明打回；ACTUS_* 豁免）；docs/47 §6 |
 | 5 | **跨动作返回契约未写进规范**：Ω-gate 容错解包只存在于实现约定 | 把 `{"status","data"}` 返回形态与 Ω-gate 解包写进规范，编排动作强制遵守 | ✅ check_omega_gate（kind=bundle 强制 contract/解包，普通 deps 警告）；docs/47 §5 |
 | 6 | **动作 id 命名无约束**：现有 actus.test.foo / actus.generated.zh 随意 | 定义命名空间规则（如 `jump.push`、`git.ops`），禁止测试味 id 进资产池 | ✅ check_id_namespace（两段点分小写）；indexer asset_pool 排除测试味 id（kind=demo 等豁免）；docs/47 §3.4 |
-| 7 | **deps 语义不明确**：编排动作依赖哪些原子动作、如何声明 | 明确 deps = 动作间依赖（execute 目标），薄编排动作必须列出 deps 并含验收 | 🔶 语义写入 docs/47 §5；引擎层依赖图校验沿用 analyze_graph，编排验收未强制 |
+| 7 | **deps 语义不明确**：编排动作依赖哪些原子动作、如何声明 | 明确 deps = 动作间依赖（execute 目标），薄编排动作必须列出 deps 并含验收 | ✅ 语义写入 docs/47 §5；图校验沿用 analyze_graph；**编排验收已强制**（R9/T0r2.2.1：`validate.py` 新增 `check_orchestration_targets`，kind=bundle 且 deps/members/target 全空 → validate 判错，前移 executor 运行期 param_invalid；存量 0 bundle 误伤面为零，62 项定向回归全绿，见 `analysis/R9_DEPS_ACCEPTANCE.md`） |
 | 8 | **usage 无执行性校验**：usage 写的是说明文字，不可直接执行验证 | usage 提供可执行调用示例（含返回样例），validate 可解析 | ✅ check_usage_executable（纯描述打回，缺失警告）；docs/47 §3.5 |
 | 9 | **验收测试绑定缺失**：索引生成不校验动作是否有测试 | 索引生成时检查动作对应 tests/ 文件存在，缺失标 `unverified` | ✅ build_index verification=verified/unverified/n-a + test_refs；docs/47 §7 |
 | 10 | **字段冗余风险**：industry/purpose/pricing 等对执行无意义 | MVP 砍掉（保留原不做清单），分类字段后置不阻塞 | 🔶 分类体系 v2.0 保留（docs/03 §2.6 反向索引）；执行核心不依赖，不做清单已记录 |

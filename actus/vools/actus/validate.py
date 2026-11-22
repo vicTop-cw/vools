@@ -19,7 +19,8 @@ __all__ = ['validate_action', 'validate_graph', 'analyze_graph', 'check_entry_bl
            # 资产化治理（future_plan §3 修订落地）
            'check_platform', 'check_id_namespace', 'check_usage_executable',
            'check_self_contained', 'check_trust_tests', 'resolve_test_binding',
-           'check_secrets_hardcode', 'check_omega_gate', 'governance_notices',
+           'check_secrets_hardcode', 'check_omega_gate', 'check_orchestration_targets',
+           'governance_notices',
            # 校验结果分类（runtime: 提示 ≠ 动作错误）
            'RUNTIME_NOTE_PREFIX', 'split_validation', 'is_valid']
 
@@ -386,6 +387,9 @@ def validate_action(action: Action, check_index: bool = True) -> List[str]:
 
     # 12) Ω-gate 编排契约（kind=bundle 显式编排类型必须声明，docs/47 §5）
     errors.extend(check_omega_gate(action))
+
+    # 12b) 编排目标声明（future_plan §3 #7：薄编排动作必须列出 deps 并含验收）
+    errors.extend(check_orchestration_targets(action))
 
     # 13) usage 可执行形态（存在但纯描述 → 打回，future_plan §3 #8）
     errors.extend(check_usage_executable(meta))
@@ -1230,6 +1234,48 @@ def check_omega_gate(action: Action) -> List[str]:
         'omega-gate: kind=bundle 编排动作未声明 Ω-gate 契约'
         '（meta.contract="omega-gate" 或 entry 内使用 data.status 解包，'
         'docs/47 §5——编排链必须可容错，禁止一处失败静默中断）')
+    return errors
+
+
+def check_orchestration_targets(action: Action) -> List[str]:
+    """编排动作（kind=bundle）必须声明至少一个执行目标（future_plan §3 #7）。
+
+    问题背景：#7「deps 语义」落地状态为 🔶——语义写入 docs/47 §5，图级校验沿用
+    analyze_graph，但**编排验收未强制**。实测（语言层探针）：`kind=bundle` 既不
+    列 deps、也不给 members/target 时 validate_action 返回 []、analyze_graph 返回
+    {}，动作全程绿灯；直到 executor._execute_bundle_kind 才以 param_invalid 拒绝。
+    这是一处「validate 放行、execute 判错」的静态校验缺口：空编排在索引/MCP 目录
+    仍被当作可用资产，运行期才暴露。
+
+    目标字段口径（兼容现行双机制，避免误伤）：
+      - deps：docs/47 §5 的动作间依赖 / execute 目标（#7 规范真源，图校验消费）；
+      - members / target：executor._execute_bundle_kind 的 bundle 成员清单真源
+        （计划 §3.3「无源码、列出成员动作 id」；e2e 样例即用 members）。
+    三者任一非空即视为已声明编排目标，不强制「必须用 deps」——否则会把现行
+    合法的 members-only bundle（如 tests/test_kind_family_e2e.py 的 myapp.bundle）
+    误判为 invalid。
+
+    仅约束 kind=bundle；非 bundle 动作带 deps 属普通依赖声明，docs/47 §5 明确
+    其缺 Ω-gate 契约只是 notice，不判失败，故本函数对它放行。
+    """
+    errors: List[str] = []
+    meta = action.meta
+    if str(meta.get('kind') or '').lower() != 'bundle':
+        return errors
+
+    deps = meta.get('deps') or []
+    members = meta.get('members') or []
+    if isinstance(members, str):
+        members = [m.strip() for m in members.split(',') if m.strip()]
+    target = meta.get('target')
+    if deps or members or target:
+        return errors
+
+    errors.append(
+        'deps: kind=bundle 编排动作未声明任何执行目标'
+        '（meta.deps / meta.members / meta.target 至少一项需非空；'
+        'future_plan §3 #7——薄编排动作必须列出 deps 并含验收；'
+        '空编排此前 validate 放行、executor._execute_bundle_kind 才判 param_invalid）')
     return errors
 
 

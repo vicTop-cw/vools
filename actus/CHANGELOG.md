@@ -8,6 +8,20 @@
 
 ## [Unreleased]
 
+### ✅ 2026-11-22：T0r9 基建迭代（fist `vools-actus-infra`，3 lane 并发）
+
+- **阶段0 资产盘点出口达成**：新增 `docs/assets-inventory.md`，本机实证盘点 16 项
+  （证据强度 A=9 / B=7 / C=0），达 future_plan §4 阶段0「≥10 项」出口，止损规则未触发；
+  dll32 rc6plus 等无实证候选如实登记缺口、不硬凑。
+- **规范 #7 编排验收强制（future_plan §3 🔶→✅）**：`validate.py` 新增
+  `check_orchestration_targets`，kind=bundle 且 deps/members/target 全空 → validate 判错，
+  把 executor 运行期 `param_invalid` 前移到静态校验；兼容 members-only bundle（e2e 合法样例），
+  存量 0 bundle 误伤面为零。新增 `tests/test_deps_orch_acceptance_r9.py`（9 项），
+  连同现有契约/族测试共 62 项定向回归全绿。详见 `analysis/R9_DEPS_ACCEPTANCE.md`。
+- **Find_BUG 目录性质收口**：新增 `Find_BUG/README.md`，标注 14/14 repro 全修、
+  目录由「待修清单」转「历史寻虫证据存档」，rc=1≠回归的反直觉提醒；
+  12 个 STALE 头注释核对发现**已在 HEAD**（幂等跳过，未重复添加）。
+
 ## [0.10.0] - 2026-11-18
 
 > **0.9.1 发布之后**的全部改动（0.9.1 仅发布于 GitCode，PyPI 首发即本版）。
