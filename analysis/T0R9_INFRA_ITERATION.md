@@ -97,7 +97,7 @@ fist 状态：3 叶任务 execute+submit 全落账（call_log 确认），状态
 ## 5. 最终状态
 
 - **全量门禁绿**：排除崩溃文件 6271 passed / 37 skipped / 0 failed（RC=0），崩溃文件单独 11 passed。37 skipped 均为已知 Tcl/Tk 运行库在 embedded Python 不可用的 GUI 契约（T0R6 已记录）。
-- **fist 收口**：3 叶任务 execute→submit→verify「已完成」；output_validate 全 l4-pass（A 1/1、B 3/3、C 1/1）。
+- **fist 收口**：3 叶 + 3 分支 + 根任务全 execute→submit→verify「已完成」（health_check in_flight=0/ready=4）；output_validate 全 l4-pass（A 1/1、B 3/3、C 1/1）。
 - **范围审计**：3 处 M（CHANGELOG / future_plan / validate.py）+ 5 处新增（新测试 / R9 报告 / assets-inventory / Find_BUG README / 本轮报告），全部为 T0R9 产出；预置 AGENTS.md 排除。
 - **提交决策**：待统帅提交（本地提交，不 push——push 需 GITCODE_TOKEN/GITHUB_TOKEN 凭据，用户未要求上线）。
 
