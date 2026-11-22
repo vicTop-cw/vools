@@ -126,7 +126,7 @@ deprecated: false
 | `entry` | string | ✅ | 实现代码块的 tag 名 |
 | `description` | string | ✅ | 一句话描述 |
 | `author` | string | ❌ | 作者标识 |
-| `platform` | enum | ❌ | `desktop` / `web` / `macos` / `harmonyos` / `linux` |
+| `platform` | enum | ❌ | `desktop` / `web` / `macos` / `harmonyos` / `linux` / `windows` / `wsl` / `android` |
 | `tags` | list | ❌ | 分类标签 |
 | `max_instances` | int | ❌ | 最大并发实例数，0=无上限 |
 | `deprecated` | bool | ❌ | 是否已弃用 |

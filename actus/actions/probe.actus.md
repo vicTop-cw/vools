@@ -20,7 +20,7 @@ AIGC:
   "deps": [],
   "entry": "main",
   "description": "probe",
-  "usage": "\u8c03\u7528\u793a\u4f8b: actus_generated_probe({\"param\": \"value\"});\n\u8fd4\u56de: {\"status\": \"ok\"}",
+  "usage": "\u8c03\u7528\u793a\u4f8b: actus_generated_probe({\"param\": \"value\"});\n\u8fd4\u56de: {\"status\": \"ok\"}\nCLI \u53ef\u6267\u884c\u793a\u4f8b: actus run actus.generated.probe [args]",
   "author": "ai-scaffold",
   "platform": ["desktop"],
   "permissions": ["files:read"],

@@ -50,7 +50,7 @@ AIGC:
 
   "description": "测试动作：处理文本数据",
 
-  "usage": "\u8c03\u7528\u793a\u4f8b: actus_generated_zhzh({\"param\": \"value\"});\n\u8fd4\u56de: {\"status\": \"ok\"}",
+  "usage": "\u8c03\u7528\u793a\u4f8b: actus_generated_zhzh({\"param\": \"value\"});\n\u8fd4\u56de: {\"status\": \"ok\"}\nCLI \u53ef\u6267\u884c\u793a\u4f8b: actus run actus.generated.zhzh [args]",
 
   "author": "ai-scaffold",
   "platform": ["desktop"],

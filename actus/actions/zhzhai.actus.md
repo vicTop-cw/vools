@@ -50,7 +50,7 @@ AIGC:
 
   "description": "动作用途说明（供 AI 发现与 MCP 工具描述）",
 
-  "usage": "\u8c03\u7528\u793a\u4f8b: actus_generated_zhzhai({\"param\": \"value\"});\n\u8fd4\u56de: {\"status\": \"ok\"}",
+  "usage": "\u8c03\u7528\u793a\u4f8b: actus_generated_zhzhai({\"param\": \"value\"});\n\u8fd4\u56de: {\"status\": \"ok\"}\nCLI \u53ef\u6267\u884c\u793a\u4f8b: actus run actus.generated.zhzhai [args]",
 
   "author": "ai-scaffold",
   "platform": ["desktop"],

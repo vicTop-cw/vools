@@ -50,7 +50,7 @@ AIGC:
 
   "description": "文件夹监控动作模板（docs/10 §B）：监听文件夹变化并触发回调动作",
 
-  "usage": "\u8c03\u7528\u793a\u4f8b: actus_generated_zhdocsb({\"param\": \"value\"});\n\u8fd4\u56de: {\"status\": \"ok\"}",
+  "usage": "\u8c03\u7528\u793a\u4f8b: actus_generated_zhdocsb({\"param\": \"value\"});\n\u8fd4\u56de: {\"status\": \"ok\"}\nCLI \u53ef\u6267\u884c\u793a\u4f8b: actus run actus.generated.zhdocsb [args]",
 
   "author": "ai-scaffold",
   "platform": ["desktop"],

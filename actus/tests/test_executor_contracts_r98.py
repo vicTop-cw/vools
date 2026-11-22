@@ -66,7 +66,11 @@ def flow(tmp_path, monkeypatch):
 
     monkeypatch.setattr(_security, 'get_security_scanner', lambda: _FakeScanner())
     monkeypatch.setattr(ex, '_find_omega_spec', lambda aid, ad=None: None)
-    monkeypatch.setattr(ex, 'scan_actions', lambda d, validate=False: {})
+    # 2026-11-22（r98 29F 根因）：executor L662 自 HEAD 0c09205 起按只读用途
+    # 传 write_cache=False（对齐 indexer.scan_actions 签名 indexer.py:475-477），
+    # 旧 lambda 仅收 (d, validate) → TypeError 被 execute 兜底成 internal/failed。
+    monkeypatch.setattr(ex, 'scan_actions',
+                        lambda d, validate=False, write_cache=True: {})
     monkeypatch.setattr(ex, 'validate_graph', lambda sub: None)
     return {'meta_dir': meta_dir, 'art_dir': art_dir, 'tmp_path': tmp_path}
 

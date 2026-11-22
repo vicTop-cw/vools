@@ -71,7 +71,7 @@
       "description": "作者标识"
     },
     "platform": {
-      "description": "允许执行的平台（docs/03 §2 可使用平台；8 值单一真源 = actus/vools/actus/constants.py PLATFORMS；windows=本机 Win 桌面，wsl=WSL 桥，android=模拟器）",
+      "description": "允许执行的平台（8 值单一真源 = actus/vools/actus/constants.py PLATFORMS；镜像声明见 docs/47 §2 constants 段；windows=本机 Win 桌面，wsl=WSL 桥，android=模拟器）",
       "oneOf": [
         {
           "type": "string",
