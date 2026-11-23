@@ -8,6 +8,14 @@
 
 ## [Unreleased]
 
+### ✅ 2026-11-23：T0r10 计划口径回写（victo 授权）
+
+- `future_plan.txt` §4 阶段1 出口条件由「迁移 ≥8 真实动作进资产池」（易被误读为本仓动作数 KPI）
+  回写为架构对齐口径：权威在兄弟仓 `Actus/docs/47 §8`，本仓为消费/治理作用域；动作真实归属仓
+  资产池 included ≥8 **已达成**（实测 118 included / 94 verified）；本仓引擎经 `ACTUS_REPO_ROOT`
+  零改动消费外部 118 动作（复验 121 entries / valid 121 / invalid 0）；本仓 `actions/**` 仅承载测试夹具。
+  实测数字带时间戳锚点以防文档再次漂移。详见 `analysis/R10_STAGE1_PATH.md` §5。
+
 ### ✅ 2026-11-22：T0r9 基建迭代（fist `vools-actus-infra`，3 lane 并发）
 
 - **阶段0 资产盘点出口达成**：新增 `docs/assets-inventory.md`，本机实证盘点 16 项
