@@ -207,12 +207,19 @@ def test_runtime_guard_readonly_and_deps():
 # ==================== py3.6 兼容守卫（A2.6 同口径，本叶模块） ====================
 
 def _assert_py36_safe_source(src, label):
+    """py3.6 兼容守卫：禁 f-string（ast.JoinedStr）与 walrus。
+
+    ast.NamedExpr 自 py3.8 才存在：getattr 取不到时跳过 walrus 断言
+    （py3.6 语法层 walrus 本就是 SyntaxError，覆盖严格等价）。
+    """
     tree = ast.parse(src, label)
+    named_expr = getattr(ast, "NamedExpr", None)
     for node in ast.walk(tree):
         assert not isinstance(node, ast.JoinedStr), \
             label + ": f-string not allowed (py3.6)"
-        assert not isinstance(node, ast.NamedExpr), \
-            label + ": walrus not allowed (py3.6)"
+        if named_expr is not None:
+            assert not isinstance(node, named_expr), \
+                label + ": walrus not allowed (py3.6)"
 
 
 def test_py36_safe_sources():

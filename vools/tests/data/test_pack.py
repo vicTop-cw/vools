@@ -273,15 +273,19 @@ def _assert_py36_safe_source(src, label):
     """语法级守卫：f-string（ast.JoinedStr）与 walrus（ast.NamedExpr）一律禁止。
 
     用 AST 而非文本匹配：文本正则会在本守卫自身的模式串上误报。
-    本测试运行于 py3.13（ JoinedStr/NamedExpr 节点自 py3.8 起存在），
-    结合源码人工口径（无 f-string/walrus）覆盖 py3.6 兼容。
+    walrus 节点 ast.NamedExpr 自 py3.8 才存在：py3.6 的 ast 模块没有该
+    属性，getattr 取不到时跳过 walrus 断言——py3.6 语法层 walrus 本就是
+    SyntaxError（ast.parse 直接失败），跳过与检测覆盖严格等价
+    （弹回轮次 #1：真 Python 3.6.8 实测 AttributeError 修复）。
     """
     tree = ast.parse(src, label)
+    named_expr = getattr(ast, "NamedExpr", None)
     for node in ast.walk(tree):
         assert not isinstance(node, ast.JoinedStr), \
             label + ": f-string not allowed (py3.6)"
-        assert not isinstance(node, ast.NamedExpr), \
-            label + ": walrus not allowed (py3.6)"
+        if named_expr is not None:
+            assert not isinstance(node, named_expr), \
+                label + ": walrus not allowed (py3.6)"
 
 
 def test_a1_5_pack_module_no_fstring_walrus():

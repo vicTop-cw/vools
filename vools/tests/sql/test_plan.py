@@ -128,12 +128,19 @@ def test_a2_5_schema_validation_fail_closed():
 # ==================== A2.6 py3.6 兼容守卫 ====================
 
 def _assert_py36_safe_source(src, label):
+    """py3.6 兼容守卫：禁 f-string（ast.JoinedStr）与 walrus。
+
+    ast.NamedExpr 自 py3.8 才存在：getattr 取不到时跳过 walrus 断言
+    （py3.6 语法层 walrus 本就是 SyntaxError，覆盖严格等价）。
+    """
     tree = ast.parse(src, label)
+    named_expr = getattr(ast, "NamedExpr", None)
     for node in ast.walk(tree):
         assert not isinstance(node, ast.JoinedStr), \
             label + ": f-string not allowed (py3.6)"
-        assert not isinstance(node, ast.NamedExpr), \
-            label + ": walrus not allowed (py3.6)"
+        if named_expr is not None:
+            assert not isinstance(node, named_expr), \
+                label + ": walrus not allowed (py3.6)"
 
 
 def test_a2_6_plan_module_no_fstring_walrus():
