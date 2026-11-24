@@ -1,0 +1,745 @@
+# -*- coding: utf-8 -*-
+"""vools.sql.vsql.runtime — vsql DSL 的运行时（薄层）。
+
+搬迁自 Clip 真源 D:/work/Clip/Jump/common/vsql_runtime.py
+（2026-11-24 W2，计划 §3-W2；只读搬迁，行为对齐）。
+
+职责（只有这些）：
+    ctx        变量上下文（全部 str）
+    render     归一 $X/${X} -> {X}，再交给 formatEx 做最终替换
+    run_sql    Spark 执行（vDF）
+    check_meta 依赖表更新时间检查（get_modify_times 倒排取第一条）
+    save_sql   SQL 文本落盘
+    deps_of    从 SQL 文本抓依赖表（唯一集合）
+
+约定：
+    - Python 3.6 兼容（不用 f-string / 海象）
+    - 显式不 import pyspark（含懒加载）；vDF 由 Runtime(vdf=...) 注入，
+      未注入时 run_sql / run_statement 抛明确 RuntimeError
+      （与真源唯一偏差：真源 create table 分支里有一处兜底
+        `from pyspark.sql import SparkSession`，本版按 W2 约束移除，
+        改抛 RunRejected 明确报错）
+    - 所有外部能力都可通过 Runtime 构造参数替换（便于本地单测）
+"""
+import os
+import re
+
+__all__ = [
+    "Runtime", "default_runtime", "CTX",
+    "strip_sql_noise", "deps_of", "split_statements", "split_cte_select",
+    "guard_readonly",
+    "RunRejected", "RunShapeError", "AssertShapeError", "AssertFailed",
+]
+
+
+class RunRejected(Exception):
+    pass
+
+
+class RunShapeError(Exception):
+    pass
+
+
+class AssertShapeError(Exception):
+    pass
+
+
+class AssertFailed(Exception):
+    pass
+
+# 变量引用：$X 或 ${X}；$$ 为转义
+_REF = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
+_TMP_DOLLAR = "\x00DOLLAR\x00"
+
+# 伪前缀（不是库名）
+_PSEUDO = set(["http", "https", "file", "spark", "jdbc", "hdfs", "oss",
+               "s3", "s3a", "ftp", "wasb", "abfs"])
+
+# 表名：db.table（两段）
+_TBL = re.compile(r"\b([A-Za-z_]\w*)\.([A-Za-z_]\w*)\b")
+
+# from / join 后的别名
+_FROM_JOIN = re.compile(
+    r"\b(?:from|join)\s+([A-Za-z_][\w.]*)"
+    r"(?:\s+(?:as\s+)?([A-Za-z_]\w*))?",
+    re.I)
+
+_ALIAS_STOP = set([
+    "on", "where", "left", "right", "inner", "outer", "full", "cross",
+    "join", "group", "order", "having", "limit", "union", "lateral",
+    "tablesample", "distribute", "sort", "cluster", "window", "select",
+])
+
+_INSERT_TGT = re.compile(
+    r"\binsert\s+(?:overwrite|into)\s+(?:table\s+)?([A-Za-z_][\w.]*)\b", re.I)
+
+# @var 表达式可用的 Python 内置（模板是内部可信文件，放开常用只读内置）
+_SAFE_BUILTINS = {
+    "len": len, "str": str, "int": int, "float": float, "bool": bool,
+    "list": list, "dict": dict, "tuple": tuple, "set": set,
+    "min": min, "max": max, "sum": sum, "sorted": sorted,
+    "range": range, "abs": abs, "round": round, "enumerate": enumerate,
+    "zip": zip, "any": any, "all": all, "reversed": reversed,
+    "format": format, "repr": repr, "type": type, "isinstance": isinstance,
+    "True": True, "False": False, "None": None,
+}
+
+
+class CTX(dict):
+    """变量上下文；值一律 str。"""
+
+    def put(self, k, v):
+        self[k] = "" if v is None else str(v)
+
+    def child(self, extra):
+        d = CTX(self)
+        for k, v in extra.items():
+            d.put(k, v)
+        return d
+
+
+def strip_sql_noise(sql):
+    """去掉注释与字符串字面量（单遍扫描，避免 -- 在字符串里被误当注释）。"""
+    out = []
+    i, n = 0, len(sql)
+    while i < n:
+        ch = sql[i]
+        if ch == "-" and i + 1 < n and sql[i + 1] == "-":
+            j = sql.find("\n", i)
+            i = n if j < 0 else j
+            out.append(" ")
+            continue
+        if ch == "/" and i + 1 < n and sql[i + 1] == "*":
+            j = sql.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+            out.append(" ")
+            continue
+        if ch in ("'", '"', "`"):
+            q = ch
+            i += 1
+            while i < n:
+                if sql[i] == "\\":
+                    i += 2
+                    continue
+                if sql[i] == q:
+                    i += 1
+                    break
+                i += 1
+            out.append("''")
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def deps_of(sql):
+    """返回 SQL 的依赖表（db.table），去伪前缀、去别名列引用、去 insert 目标表，保序去重。"""
+    text = strip_sql_noise(sql or "")
+    aliases = set()
+    for m in _FROM_JOIN.finditer(text):
+        al = m.group(2)
+        if al and al.lower() not in _ALIAS_STOP:
+            aliases.add(al.lower())
+
+    targets = set()
+    for m in _INSERT_TGT.finditer(text):
+        targets.add(m.group(1).lower())
+
+    seen = []
+    mark = set()
+    for m in _TBL.finditer(text):
+        db, tb = m.group(1), m.group(2)
+        full = db + "." + tb
+        low = full.lower()
+        if db.lower() in _PSEUDO:
+            continue
+        if db.lower() in aliases:          # a.col / b.col
+            continue
+        if low in targets:                 # insert 目标表
+            continue
+        if low not in mark:
+            mark.add(low)
+            seen.append(full)
+    return seen
+
+
+def _mask_escapes(text):
+    """把 $$X / $${X} / $$ 掩成占位符，返回 (masked, store)；格式化后原样还原。"""
+    store = {}
+
+    def mask(m):
+        key = "\x00E%d\x00" % len(store)
+        store[key] = "$" + m.group(1)   # $$X -> 字面量 $X；$${X} -> 字面量 ${X}
+        return key
+
+    # $$ 后跟 ${X} / $X 时整体视为字面量；单独 $$ 视为一个字面 $
+    masked = re.sub(r"\$\$(\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)", mask, text)
+    masked = masked.replace("$$", "\x00DOLLAR\x00")
+    return masked, store
+
+
+def split_statements(text):
+    """按顶层 ; 切分（跳过字符串/注释里的 ;），去掉空段。"""
+    out = []
+    buf = []
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch in ("'", '"', "`"):
+            q = ch
+            buf.append(ch)
+            i += 1
+            while i < n:
+                buf.append(text[i])
+                if text[i] == "\\":
+                    if i + 1 < n:
+                        buf.append(text[i + 1])
+                        i += 2
+                        continue
+                    i += 1
+                    continue
+                if text[i] == q:
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch == "-" and i + 1 < n and text[i + 1] == "-":
+            j = text.find("\n", i)
+            if j < 0:
+                buf.append(text[i:])
+                i = n
+            else:
+                buf.append(text[i:j + 1])
+                i = j + 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            j = text.find("*/", i + 2)
+            if j < 0:
+                buf.append(text[i:])
+                i = n
+            else:
+                buf.append(text[i:j + 2])
+                i = j + 2
+            continue
+        if ch == ";":
+            seg = "".join(buf).strip()
+            if seg:
+                out.append(seg)
+            buf = []
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    tail = "".join(buf).strip()
+    if tail:
+        out.append(tail)
+    return out
+
+
+_WRITE_KW = re.compile(
+    r"\b(insert|update|delete|merge|drop|truncate|alter|create|load|msck|"
+    r"overwrite|grant|revoke|refresh)\b", re.I)
+
+
+# ---------------- 自制 insert / create 语句 ----------------
+# 支持：insert [into|overwrite] [table] T [partition(...)] with ... select ...
+#       create table [if not exists] T partition(...) with ... select ...
+# Hive/Spark 的语法只允许 WITH 在最前面，这里把「前缀 + with ... select」重排成
+# 「with ... 前缀 select ...」，或对 create 走 DataFrame 建表 + 动态分区写入。
+
+_INSERT_HDR = re.compile(
+    r"^(insert\s+(?:into|overwrite)\s+(?:table\s+)?)([A-Za-z_][\w.]*)\s*"
+    r"(partition\s*\([^)]*\))?\s*", re.I)
+
+_CREATE_HDR = re.compile(
+    r"^create\s+table\s+(if\s+not\s+exists\s+)?([A-Za-z_][\w.]*)\s*"
+    r"partition\s*\(([^)]*)\)\s*", re.I)
+
+
+def _skip_lead(s):
+    """跳过开头的空白与注释。"""
+    i, n = 0, len(s)
+    while True:
+        while i < n and s[i].isspace():
+            i += 1
+        if s.startswith("--", i):
+            j = s.find("\n", i)
+            i = n if j < 0 else j + 1
+            continue
+        if s.startswith("/*", i):
+            j = s.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+            continue
+        return s[i:]
+
+
+def split_cte_select(rest):
+    """rest = 'with a as (...), b as (...) select ...'
+    返回 (cte_part, select_part)；找不到顶层 select 时 select_part=''。"""
+    depth, i, n = 0, 0, len(rest)
+    quote = None
+    while i < n:
+        ch = rest[i]
+        if quote:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"', "`"):
+            quote = ch
+            i += 1
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        elif depth == 0 and (ch.isalpha() or ch == "_"):
+            j = i
+            while j < n and (rest[j].isalnum() or rest[j] == "_"):
+                j += 1
+            if rest[i:j].lower() == "select":
+                return rest[:i].rstrip(), rest[i:]
+            i = j
+            continue
+        i += 1
+    return rest, ""
+
+
+def guard_readonly(sql, tag="@run"):
+    """只读白名单：单语句 + select/with + 无写关键字。"""
+    st = split_statements(sql)
+    if len(st) != 1:
+        raise RunRejected("%s 只允许一条语句（实际 %d 条）" % (tag, len(st)))
+    s = st[0]
+    m = re.match(r"(?is)^\s*([A-Za-z]+)", s)
+    head = (m.group(1).lower() if m else "")
+    if head not in ("select", "with"):
+        raise RunRejected("%s 只允许 select/with，检测到：%s" % (tag, head or "?"))
+    w = _WRITE_KW.search(strip_sql_noise(s))
+    if w:
+        raise RunRejected("%s 检测到写关键字：%s" % (tag, w.group(1)))
+    return s
+
+
+class Runtime(object):
+    """把 vsql 需要的外部能力收在一处，全部可注入以便单测。"""
+
+    def __init__(self, vdf=None, vpg=None, get_months=None, get_days=None,
+                 get_weeks=None, get_modify_times=None, formatter=None,
+                 prod_today=None, run_date=None, log=None, tz_offset_hours=0,
+                 extra_ns=None):
+        self._vdf = vdf
+        self._vpg = vpg
+        self._get_months = get_months
+        self._get_days = get_days
+        self._get_weeks = get_weeks
+        self._get_modify_times = get_modify_times
+        self._formatter = formatter
+        self._prod_today = prod_today
+        self.tz_offset_hours = tz_offset_hours   # get_modify_times 若是 UTC，用 VSQL_TZ=7 换算
+        self.run_date = run_date or ""
+        self.log = log or (lambda msg: None)
+        self._extra_ns = dict(extra_ns or {})    # 工作流注入的 Python API / 参数
+
+    # ---------- 执行 ----------
+
+    def vdf(self):
+        if self._vdf is None:
+            raise RuntimeError("vDF 不可用：请在 p3/vools 环境运行，或注入 Runtime(vdf=...)")
+        return self._vdf
+
+    def run_sql(self, sql):
+        return self.vdf()(sql)
+
+    def run_statement(self, sql):
+        """执行一条语句（vsql 段的统一入口）。
+
+        除普通 SQL 外，额外支持两种「自制」写法：
+
+        1) insert [into|overwrite] [table] T [partition(...)] with ...
+           —— 重排成 with ... insert ... select ... 后交给 Spark；
+              分区表配合 `set spark.sql.sources.partitionOverwriteMode=dynamic;`
+              即只覆盖本次产出的分区。
+
+        2) create table [if not exists] T partition(...) with ...
+           —— 用 DataFrame 的 schema 建表（DataFrame.create_only），
+              再按动态分区 overwrite 写入。
+        """
+        head = _skip_lead(sql or "")
+        if not head:
+            return None
+
+        m = _INSERT_HDR.match(head)
+        if m and head[m.end():].lstrip().lower().startswith("with"):
+            prefix = m.group(0).strip()
+            cte, sel = split_cte_select(head[m.end():].strip())
+            if not sel:
+                raise RunRejected("insert ... with 里找不到顶层 select")
+            return self.run_sql(cte + " " + prefix + " " + sel)
+
+        mc = _CREATE_HDR.match(head)
+        if mc and head[mc.end():].lstrip().lower().startswith(("with", "select")):
+            target = mc.group(2)
+            pcols = []
+            for x in mc.group(3).split(","):
+                x = x.strip()
+                if not x:
+                    continue
+                nm = re.split(r"\s+", x, 1)[0]
+                if "=" in nm:
+                    raise RunRejected("create table ... partition(...) "
+                                      "暂不支持静态分区：%s" % x)
+                pcols.append(nm)
+            df = self.vdf()(head[mc.end():].strip())
+            co = getattr(df, "create_only", None)
+            if co is None:
+                try:
+                    import df_ext
+                    co = lambda t, part_cols=None, drop_if_exists=False: \
+                        df_ext._df_create_only(df, t, part_cols, drop_if_exists)
+                except Exception:
+                    co = None
+            if co is None:
+                raise RunRejected("create table ... with 需要 DataFrame.create_only"
+                                  "（df_ext._df_create_only）")
+            info = co(target, part_cols=pcols, drop_if_exists=False)
+            spark = getattr(df, "sparkSession", None)
+            if spark is None:
+                # W2 约束：本模块显式不 import pyspark（真源此处有懒加载兜底，
+                # 已移除，改抛明确错——见模块 docstring「与真源唯一偏差」）。
+                raise RunRejected(
+                    "create table ... with 需要 vDF 返回带 sparkSession 的 "
+                    "DataFrame（本模块不 import pyspark）")
+            old = None
+            try:
+                old = spark.conf.get("spark.sql.sources.partitionOverwriteMode")
+            except Exception:
+                pass
+            try:
+                spark.conf.set("spark.sql.sources.partitionOverwriteMode", "dynamic")
+                order = [c for c in df.columns if c not in pcols]
+                order += [c for c in pcols if c in df.columns]
+                df.select(*order).write.mode("overwrite").insertInto(target)
+            finally:
+                if old is not None:
+                    try:
+                        spark.conf.set("spark.sql.sources.partitionOverwriteMode", old)
+                    except Exception:
+                        pass
+            return {"table": target, "part_cols": pcols, "create_only": info}
+
+        return self.run_sql(head)
+
+    # ---------- 关键表到达检查（vic_tb_part_daily + 规则） ----------
+
+    def check_rule(self, rule_key, run_date=None):
+        """@check rule=xxx：按规则表判定（predict 优先于 op/threshold）。
+
+        依赖 tb_meta（W4 回灌 vools.pyk 后可用）；缺失时调用方会包成 VsqlError。
+        """
+        import tb_meta
+        return tb_meta.check(rule_key, run_date or self.run_date)
+
+    def check_inline(self, opts, run_date=None):
+        """@check tb=db.tb ...：临时规则，不落规则表。依赖 tb_meta 同上。"""
+        import tb_meta
+        db, tb = tb_meta.split_tb(opts.get("tb") or "")
+        rule = {"rule_key": "inline:%s.%s" % (db, tb),
+                "db_name": db, "tb_name": tb,
+                "part_selector": opts.get("part") or "latest",
+                "fixed_ds": opts.get("fixed") or "",
+                "metric": opts.get("metric") or "nonempty",
+                "metric_col": opts.get("col") or "",
+                "op": opts.get("op") or ">=",
+                "threshold": opts.get("thr"),
+                "predict": opts.get("predict") or ""}
+        return tb_meta.check_rule_dict(rule, run_date or self.run_date)
+
+    # ---------- @run / @check assert 取数 ----------
+
+    def _shape(self, obj):
+        """统一成 (cols, rows)；兼容 Spark DF / [(cols,rows)] / list[dict|tuple|scalar]。"""
+        if obj is None:
+            return [], []
+        if isinstance(obj, tuple) and len(obj) >= 2 and isinstance(obj[0], (list, tuple)):
+            cols = [str(c) for c in obj[0]]
+            rows = []
+            for r in list(obj[1] or []):
+                if isinstance(r, dict):
+                    rows.append([r.get(c) for c in cols])
+                elif isinstance(r, (list, tuple)):
+                    rows.append(list(r))
+                else:
+                    rows.append([r])
+            return cols, rows
+        if hasattr(obj, "collect") and hasattr(obj, "columns"):
+            cols = [str(c) for c in obj.columns]
+            rows = []
+            for r in obj.collect():
+                if isinstance(r, dict):
+                    rows.append([r.get(c) for c in cols])
+                elif isinstance(r, (list, tuple)):
+                    rows.append(list(r))
+                else:
+                    rows.append([r[i] for i in range(len(cols))])
+            return cols, rows
+        if isinstance(obj, (list, tuple)):
+            cols, rows = [], []
+            for r in obj:
+                if isinstance(r, dict):
+                    if not cols:
+                        cols = list(r.keys())
+                    rows.append([r.get(k) for k in cols])
+                elif isinstance(r, (list, tuple)):
+                    rows.append(list(r))
+                else:
+                    if not cols:
+                        cols = ["c0"]
+                    rows.append([r])
+            if not cols:
+                cols = ["c0"]
+            return cols, rows
+        raise RunShapeError("无法识别的查询结果类型：%s" % type(obj).__name__)
+
+    def _exec_query(self, sql, vpg=False):
+        fn = self._vpg if vpg else self.vdf()
+        if fn is None:
+            raise RuntimeError("vPg 不可用：请在 p3/vools 环境运行，或注入 Runtime(vpg=...)")
+        return self._shape(fn(sql))
+
+    def query_values(self, sql, vpg=False, sep=",", distinct=False, limit=1000):
+        """执行只读单列查询，返回 sep 拼接的字符串（NULL 跳过）。"""
+        s = guard_readonly(sql, "@run_pg" if vpg else "@run")
+        q = "select distinct * from (%s) _vsql_t" % s if distinct else s
+        if limit:
+            q = "select * from (%s) _vsql_t limit %d" % (q, int(limit))
+        cols, rows = self._exec_query(q, vpg)
+        if len(cols) != 1:
+            raise RunShapeError("@run 结果必须单列，实际 %d 列：%s"
+                                % (len(cols), ",".join(cols)[:120]))
+        vals = [r[0] for r in rows if r and r[0] is not None]
+        if not vals:
+            self.log("[run] 查询结果为空")
+        return sep.join([str(v) for v in vals])
+
+    def assert_value(self, sql, expect=None, vpg=False):
+        """只读断言：单行单列；返回实际值，不通过抛 AssertFailed/AssertShapeError。"""
+        s = guard_readonly(sql, "@check assert")
+        q = "select * from (%s) _vsql_a limit 2" % s
+        cols, rows = self._exec_query(q, vpg)
+        if len(cols) != 1:
+            raise AssertShapeError("assert 必须单列，实际 %d 列：%s"
+                                   % (len(cols), ",".join(cols)[:120]))
+        if len(rows) != 1:
+            raise AssertShapeError("assert 必须单行，实际 %d 行" % len(rows))
+        val = rows[0][0]
+        if expect:
+            m = re.match(r"^(>=|<=|!=|==|=|>|<)\s*(.+)$", str(expect).strip())
+            if not m:
+                raise AssertFailed("expect 语法错：%s（示例 expect=>0）" % expect)
+            op, num = m.group(1), m.group(2)
+            try:
+                a, b = float(val), float(num)
+            except Exception:
+                raise AssertFailed("expect 需要数值，实际值=%r 期望=%r" % (val, num))
+            ok = {">": a > b, ">=": a >= b, "<": a < b, "<=": a <= b,
+                  "=": a == b, "==": a == b, "!=": a != b}[op]
+            if not ok:
+                raise AssertFailed("expect %s 未通过（实际=%s）" % (expect, val))
+            return val
+        sval = "" if val is None else str(val).strip().lower()
+        if sval in ("", "0", "false", "null"):
+            raise AssertFailed("断言值 %r 视为未通过（0/空/false/null）" % (val,))
+        return val
+
+    def check_tables_wait(self, tables, need=None, interval=120, timeout=1800):
+        """反复检查直到全部当天更新或超时；返回最后一次 (ok, fails)。"""
+        import time
+        interval = max(1, int(interval or 120))
+        deadline = time.time() + max(0, int(timeout or 0))
+        while True:
+            ok, fails = self.check_tables(tables, need=need, cache=None)
+            if ok or time.time() >= deadline:
+                return ok, fails
+            self.log("[check] 还有 %d 张表未更新，%ds 后重试" % (len(fails), interval))
+            time.sleep(interval)
+
+    # ---------- 变量表达式 ----------
+
+    def namespace(self, ctx):
+        """@var 表达式可用的命名空间（内置白名单 + 注入 API + 已定义变量）。"""
+        ns = {
+            "run_date": self.run_date,
+            "get_months": self._get_months,
+            "get_days": self._get_days,
+            "get_weeks": self._get_weeks,
+            "vDF": self._vdf,
+            "vPg": self._vpg,
+        }
+        if self._extra_ns:
+            ns.update(self._extra_ns)
+        ns.update(dict(ctx))
+        return ns
+
+    def eval_expr(self, expr, ctx):
+        val = eval(expr, {"__builtins__": dict(_SAFE_BUILTINS)}, self.namespace(ctx))
+        if val is None:
+            return ""
+        if isinstance(val, (list, tuple, set)):
+            return ",".join([str(x) for x in val])
+        return str(val)
+
+    # ---------- 渲染 ----------
+
+    def formatter(self, text, ctx):
+        if self._formatter is not None:
+            return self._formatter(text, dict(ctx))
+        try:
+            from vools import vicText
+            return vicText(text).formatEx(**dict(ctx))
+        except Exception:
+            # 兜底：只替换 {name}，不递归
+            return re.sub(r"\{([A-Za-z_]\w*)\}",
+                          lambda m: str(ctx.get(m.group(1), m.group(0))), text)
+
+    @staticmethod
+    def refs_of(text):
+        """取出 $X / ${X} 引用名（$$ 视作转义）。"""
+        t, _store = _mask_escapes(text)
+        return [m.group(1) or m.group(2) for m in _REF.finditer(t)]
+
+    def render(self, text, ctx):
+        """归一占位符 -> formatEx -> 还原转义。"""
+        masked, store = _mask_escapes(text)
+        refs = [m.group(1) or m.group(2) for m in _REF.finditer(masked)]
+        missing = sorted(set([r for r in refs if r not in ctx]))
+        if missing:
+            raise KeyError(";".join(missing))   # 由 vsql 转成 MissingVar（带全部缺失）
+
+        t = re.sub(r"\$\{([A-Za-z_]\w*)\}", r"{\1}", masked)
+        t = re.sub(r"\$([A-Za-z_]\w*)", r"{\1}", t)
+        out = self.formatter(t, ctx)
+        out = out.replace("\x00DOLLAR\x00", "$")
+        for k, v in store.items():
+            out = out.replace(k, v)
+        return out
+
+    # ---------- 检查站 ----------
+
+    def prod_date(self):
+        """生产成本地当天（yyyy-MM-dd）。
+
+        分区目录 mtime 是 UTC（vTb.part_times 同源），生产在 WIB=UTC+7，
+        这里用 utcnow + tz_offset_hours 得到本地日期，避免凌晨跑批时误判成"昨天"。
+        """
+        if self._prod_today is not None:
+            return self._prod_today() if callable(self._prod_today) else self._prod_today
+        import datetime
+        return (datetime.datetime.utcnow() +
+                datetime.timedelta(hours=self.tz_offset_hours)).strftime("%Y-%m-%d")
+
+    def local_date_of(self, last):
+        """modify_time(UTC) -> 本地日期字符串；解析失败退回前 10 位。"""
+        s = str(last)
+        try:
+            import datetime
+            dt = datetime.datetime.strptime(s[:19], "%Y-%m-%d %H:%M:%S")
+            return (dt + datetime.timedelta(hours=self.tz_offset_hours)).strftime("%Y-%m-%d")
+        except Exception:
+            return s[:10]
+
+    def check_tables(self, tables, need=None, cache=None):
+        """返回 (ok, failures)；failures=[(table, last, reason)]。"""
+        if self._get_modify_times is None:
+            raise RuntimeError("get_modify_times 不可用：请在 p3 环境运行，或注入 Runtime(...)")
+        want = need or self.prod_date()
+        cache = {} if cache is None else cache
+        fails = []
+        for t in tables:
+            if t in cache:
+                ok, last, reason = cache[t]
+            else:
+                ok, last, reason = self._check_one(t, want)
+                cache[t] = (ok, last, reason)
+            if not ok:
+                fails.append((t, last, reason))
+        return (len(fails) == 0), fails
+
+    def _check_one(self, table, want):
+        try:
+            df = self._get_modify_times(table)
+        except Exception as e:
+            return False, None, "get_modify_times 失败: %s" % e
+        # 倒排取第一条
+        try:
+            if hasattr(df, "orderBy"):
+                rows = df.orderBy("modify_time", ascending=False).limit(1).collect()
+            elif hasattr(df, "sort_values"):
+                rows = [df.sort_values("modify_time", ascending=False).iloc[0].to_dict()]
+            else:
+                rows = list(df)[:1]
+        except Exception as e:
+            return False, None, "读取更新时间失败: %s" % e
+        if not rows:
+            return False, None, "无分区/无更新时间"
+        row = rows[0]
+        last = row.get("modify_time") if hasattr(row, "get") else row["modify_time"]
+        if last is None:
+            return False, None, "modify_time 为空"
+        ld = self.local_date_of(last)
+        if ld == str(want)[:10]:
+            return True, last, ""
+        return False, last, "last=%s（按 %+dh 折算 %s）≠ 期望 %s" % (
+            str(last)[:19], self.tz_offset_hours, ld, str(want)[:10])
+
+    # ---------- 落盘 ----------
+
+    def save_sql(self, text, target, sql_name, loop_vals):
+        """target 为 .sql 文件路径，或目录（此时按命名规则拼文件名）。"""
+        if target.lower().endswith(".sql"):
+            path = target
+        else:
+            base = sql_name or "seg"
+            if loop_vals:
+                base += "_" + "_".join(["%s=%s" % (k, v) for k, v in loop_vals.items()])
+            path = os.path.join(target, base + ".sql")
+        d = os.path.dirname(os.path.abspath(path))
+        if d and not os.path.isdir(d):
+            os.makedirs(d)
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text if text.endswith("\n") else text + "\n")
+        self.log("[save] %s -> %s (%dB)" % (sql_name or "-", path, len(text)))
+        return path
+
+
+def _load_vools(name, *cands):
+    for mod in cands:
+        try:
+            m = __import__(mod, fromlist=[name])
+        except Exception:
+            continue
+        fn = getattr(m, name, None)
+        if fn is not None:
+            return fn
+    return None
+
+
+def default_runtime(run_date=None, log=None, extra_ns=None):
+    """按 p3/vools 现状装配；缺什么就留 None（用到时给明确报错）。"""
+    vdf = _load_vools("vDF", "vools")
+    vpg = _load_vools("vPg", "vools")
+    gm = _load_vools("get_months", "vools", "vdate", "vools.vdate")
+    gd = _load_vools("get_days", "vools", "vdate", "vools.vdate")
+    gw = _load_vools("get_weeks", "vools", "vdate", "vools.vdate")
+    gmt = _load_vools("get_modify_times", "vools")
+    try:
+        tz = int(os.environ.get("VSQL_TZ", "0") or 0)
+    except ValueError:
+        tz = 0
+    return Runtime(vdf=vdf, vpg=vpg, get_months=gm, get_days=gd,
+                   get_weeks=gw, get_modify_times=gmt,
+                   run_date=run_date, log=log, tz_offset_hours=tz,
+                   extra_ns=extra_ns)

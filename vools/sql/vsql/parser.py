@@ -1,0 +1,750 @@
+# -*- coding: utf-8 -*-
+"""vools.sql.vsql.parser — 带注解的 SQL 文件解析器（P0 + P1-lite）。
+
+搬迁自 Clip 真源 D:/work/Clip/Jump/common/vsql.py
+（2026-11-24 W2，计划 §3-W2；只读搬迁拆分，@var/@loop/@check/@sql/@save
+注解解析 -> IR（VarDef/Segment/LoopNode/Job），对外 compile_text / compile_file
+签名与行为不变）。
+
+DSL（薄层，注解全部可选；纯 SQL 可直接运行）：
+    --@var {
+        NAME <- 'literal' ;          # 字符串
+        MD   <~ 'path.sql' ;         # 文件内容
+        MONS <- get_months(run_date, 3) ;   # 单行表达式，结果转 str
+        --@run M <- 'select ds from db.dim' ;   # 执行 SQL 取值（逗号拼接）
+        --@run MD2 <~ 'path.sql' ;   # 读文件后立即执行
+        --@run_pg R <~ 'fx.sql' ;    # 走 vPg
+    }
+
+    --@check                         # 元数据闸门：依赖表倒排首条 modify_time == 执行当天
+    --@check need=20261112           # 覆盖期望日期（need=run_date 为默认）
+    --@check wait(interval=120, timeout=1800)
+    --@check skip
+    --@check assert expect=>0        # 只读断言（单行单列，不执行业务）
+    --@sql load_month                # 段命名（文件内唯一）
+    --@save dir:'/path/dir'          # 渲染后的 SQL 文本落盘（必须给路径）
+    insert overwrite table db.t ... ;
+
+    --@loop mon_loop(DSS) {
+        --@check
+        --@sql probe
+        select ... where ds='${DSS}' ;
+    }
+
+Python 3.6 兼容：不用 f-string / 海象 / dataclasses。
+"""
+import argparse
+import os
+import re
+import sys
+import textwrap
+
+from .errors import (
+    VsqlError, ParseError, MissingVar, CheckFailed, Unsupported,
+)
+from .runtime import (
+    CTX, Runtime, default_runtime, deps_of, split_statements, guard_readonly,
+    strip_sql_noise, RunRejected, RunShapeError, AssertShapeError, AssertFailed,
+)
+
+__all__ = [
+    "VsqlError", "ParseError", "MissingVar", "CheckFailed", "Unsupported",
+    "Segment", "LoopNode", "VarDef", "Job", "compile_file", "compile_text",
+]
+
+
+# ---------------------------------------------------------------- 模型
+
+class VarDef(object):
+    def __init__(self, name, kind, value, line, pg=False, expr=False):
+        self.name = name
+        self.kind = kind          # str / file / expr / run / run_file
+        self.value = value
+        self.line = line
+        self.pg = pg              # @run_pg
+        self.expr = expr          # @run 的 SQL 是表达式（需 eval）
+
+
+class Segment(object):
+    def __init__(self, text, line):
+        self.text = text
+        self.line = line
+        self.name = None
+        self.check = False
+        self.check_mode = None    # 'meta' | 'assert'
+        self.check_opts = {}
+        self.save = None          # (mode, target)  mode: dir | file
+        self.loops = []           # 外层 [(loop_name, var)]（编译期已知）
+
+    def loop_display(self, vals):
+        """{'DSS': '202601'} -> {'mon_loop': '202601'}（按 loop 名展示/命名）。"""
+        out = {}
+        for lname, var in self.loops:
+            if var in vals:
+                out[lname] = vals[var]
+        for k, v in vals.items():
+            if k not in [x[1] for x in self.loops]:
+                out[k] = v
+        return out
+
+
+class LoopNode(object):
+    def __init__(self, name, var, sep, line):
+        self.name = name
+        self.var = var
+        self.sep = sep
+        self.line = line
+        self.body = []
+
+
+# ---------------------------------------------------------------- 解析
+
+_ANN = re.compile(r"^@([A-Za-z_]+)\b(.*)$")
+_VAR_DEF = re.compile(r"^([A-Za-z_]\w*)\s*(<-|<~)\s*(.+)$", re.S)
+_LOOP = re.compile(
+    r"^\s*([A-Za-z_]\w*)?\s*\(\s*([A-Za-z_]\w*)\s*(?:,\s*'(.+?)'\s*)?\)\s*(\{)?\s*$")
+_NAME = re.compile(r"^[A-Za-z_]\w*$")
+
+
+def _unquote(s):
+    s = s.strip()
+    if len(s) >= 2 and s[0] == "'" and s[-1] == "'":
+        return s[1:-1].replace("\\'", "'").replace("\\\\", "\\")
+    return None
+
+
+def _ann(raw):
+    """返回 (名字, 余下内容) 或 None；支持 @x 与 --@x。"""
+    s = raw.lstrip()
+    if s.startswith("--"):
+        s = s[2:].lstrip()
+    m = _ANN.match(s)
+    if not m:
+        return None
+    return m.group(1).lower(), m.group(2).strip()
+
+
+def compile_text(text, path="<text>"):
+    lines = text.splitlines()
+    n = len(lines)
+    base_dir = os.path.dirname(os.path.abspath(path)) if path != "<text>" else os.getcwd()
+
+    root = []
+    stack = []                 # [(container_list, kind, obj)]
+    var_defs = []
+
+    pending = {"check": None, "name": None, "save": None}
+    buf = []
+    buf_line = 0
+
+    def has_sql(lines):
+        """只有注释/空白不算 SQL 段（注释会保留，粘到下一段）。"""
+        return bool(strip_sql_noise("\n".join(lines)).strip())
+
+    def flush():
+        nonlocal buf, buf_line
+        if not has_sql(buf):
+            return                      # 没有 SQL 文本：保留 pending，继续等下一段
+        body = textwrap.dedent("\n".join(buf).strip("\n"))
+        if body.strip():
+            seg = Segment(body, buf_line)
+            ck = pending["check"] or {}
+            seg.check = bool(ck)
+            seg.check_mode = ck.get("mode")
+            seg.check_opts = ck
+            seg.name = pending["name"]
+            seg.save = pending["save"]
+            seg.loops = [(o.name, o.var) for (_, k, o) in stack if k == "loop"]
+            stack[-1][0].append(seg) if stack else root.append(seg)
+        buf = []
+        buf_line = 0
+        pending["check"] = None
+        pending["name"] = None
+        pending["save"] = None
+
+    def cur_container():
+        return stack[-1][0] if stack else root
+
+    def err(msg, ln):
+        raise ParseError("%s:%d  %s" % (path, ln, msg))
+
+    i = 0
+    while i < n:
+        raw = lines[i]
+        ln = i + 1
+        a = _ann(raw)
+
+        if a is None:
+            s = raw.strip()
+            if stack and s.startswith("}"):
+                if not has_sql(buf) and (
+                        pending["check"] or pending["name"] or pending["save"]):
+                    err("修饰符没有作用到任何 SQL 段（块结尾前缺少 SQL）", ln)
+                flush()
+                stack.pop()
+                i += 1
+                continue
+            if not buf:
+                buf_line = ln
+            buf.append(raw)
+            i += 1
+            continue
+
+        name, rest = a
+
+        # 遇到新注解先收尾上一段（修饰符只作用于紧随的 SQL 段）
+        flush()
+
+        # ---------------- 变量块 ----------------
+        if name == "var":
+            if stack:
+                err("@var 只能出现在最外层", ln)
+            if rest == "{":
+                i += 1
+            elif rest.startswith("{") and rest.endswith("}"):
+                # 单行写法：@var { A <- 'x' ; B <- 'y' ; }
+                inner = rest[1:-1]
+                for piece in inner.split(";"):
+                    if piece.strip():
+                        vd = _parse_var_line(piece.strip() + ";", ln, path)
+                        if vd is not None:
+                            var_defs.append(vd)
+                i += 1
+                continue
+            elif rest == "":
+                if i + 1 >= n or lines[i + 1].strip() != "{":
+                    err("@var 后缺少 {", ln)
+                i += 2
+            else:
+                err("@var 语法错：%s" % rest, ln)
+
+            closed = False
+            while i < n:
+                lr = lines[i].strip()
+                li = i + 1
+                if lr.startswith("}"):
+                    closed = True
+                    i += 1
+                    break
+                if lr == "":
+                    i += 1
+                    continue
+                if lr.startswith("@") or lr.startswith("--"):
+                    inner = _ann(lr)
+                    if inner and inner[0] in ("run", "run_pg"):
+                        vd = _parse_var_line(lr, li, path)
+                        var_defs.append(vd)
+                    elif inner:
+                        raise Unsupported(
+                            "%s:%d  @var 内不支持 @%s" % (path, li, inner[0]))
+                    i += 1
+                    continue
+                vd = _parse_var_line(lr, li, path)
+                if vd is not None:
+                    var_defs.append(vd)
+                i += 1
+            if not closed:
+                err("@var 块未闭合", ln)
+            continue
+
+        # ---------------- 循环块 ----------------
+        if name == "loop":
+            m = _LOOP.match(rest)
+            if not m:
+                err("@loop 语法错：@loop NAME(VAR[, 'sep']) {", ln)
+            lname = m.group(1) or ("loop%d" % (len(stack) + 1))
+            lvar = m.group(2)
+            sep = m.group(3) or ","
+            if m.group(4):
+                i += 1
+            else:
+                if i + 1 >= n or lines[i + 1].strip() != "{":
+                    err("@loop 后缺少 {", ln)
+                i += 2
+            node = LoopNode(lname, lvar, sep, ln)
+            for (_, k, _o) in stack:
+                if k == "loop":
+                    raise Unsupported("%s:%d  嵌套 @loop 不支持（P1）" % (path, ln))
+            cur_container().append(node)
+            stack.append((node.body, "loop", node))
+            continue
+
+        # ---------------- 修饰符 ----------------
+        if name == "sql":
+            if not _NAME.match(rest):
+                err("@sql 需要合法名字：%s" % rest, ln)
+            pending["name"] = rest
+            i += 1
+            continue
+
+        if name == "save":
+            m = re.match(r"^dir\s*:\s*'([^']*)'$", rest)
+            if m:
+                pending["save"] = ("dir", m.group(1))
+            else:
+                p = _unquote(rest)
+                if p is None:
+                    err("@save 需要 dir:'目录' 或 'xxx.sql'", ln)
+                pending["save"] = ("file", p)
+            i += 1
+            continue
+
+        if name in ("run", "run_pg"):
+            err("@%s 只能写在 @var 块里" % name, ln)
+
+        if name == "check":
+            pending["check"] = _parse_check(rest, path, ln)
+            i += 1
+            continue
+
+        err("未知注解 @%s" % name, ln)
+
+    if not has_sql(buf) and (
+            pending["check"] or pending["name"] or pending["save"]):
+        raise ParseError("%s:%d  文件结尾的修饰符没有作用到任何 SQL 段" % (path, n))
+    flush()
+    if stack:
+        kind, obj = stack[-1][1], stack[-1][2]
+        raise ParseError("%s:%d  %s 块未闭合" % (path, obj.line, "@" + kind))
+
+    job = Job(path, base_dir, var_defs, root)
+    job.validate()
+    return job
+
+
+def _parse_var_line(s, ln, path):
+    raw = s.strip()
+    if raw.startswith("--"):
+        raw = raw[2:].lstrip()
+    pg = False
+    is_run = False
+    if raw.startswith("@run_pg"):
+        pg = True
+        is_run = True
+        raw = raw[7:].strip()
+    elif raw.startswith("@run"):
+        is_run = True
+        raw = raw[4:].strip()
+    if not raw.endswith(";"):
+        raise ParseError("%s:%d  变量定义必须以 ; 结尾：%s" % (path, ln, s))
+    body = raw[:-1].strip()
+    m = _VAR_DEF.match(body)
+    if not m:
+        raise ParseError("%s:%d  变量定义语法错：%s" % (path, ln, s))
+    name, op, raw_val = m.group(1), m.group(2), m.group(3).strip()
+
+    if op == "<~":
+        p = _unquote(raw_val)
+        if p is None:
+            raise ParseError("%s:%d  <~ 后必须是单引号路径" % (path, ln))
+        return VarDef(name, "run_file" if is_run else "file", p, ln, pg=pg)
+
+    p = _unquote(raw_val)
+    if is_run:
+        if p is not None:
+            return VarDef(name, "run", p, ln, pg=pg)
+        return VarDef(name, "run", raw_val, ln, pg=pg, expr=True)
+    if p is not None:
+        return VarDef(name, "str", p, ln)
+    return VarDef(name, "expr", raw_val, ln)
+
+
+def _parse_check(rest, path, ln):
+    """@check / @check assert ... / @check wait(interval=,timeout=) / need= / meta=1 / skip
+    / @check rule=key / @check tb=db.tb [part=latest] [metric=count] [col=..] [op=>=] [thr=..]
+    """
+    o = {"mode": "meta", "skip": False, "need": None, "expect": None,
+         "meta": False, "wait": None}
+    s = (rest or "").strip()
+    if s.startswith("assert"):
+        o["mode"] = "assert"
+        s = s[6:].strip()
+    m = re.match(r"^wait\s*\(([^)]*)\)", s)
+    if m:
+        w = {}
+        for kv in m.group(1).split(","):
+            if "=" in kv:
+                k, v = kv.split("=", 1)
+                w[k.strip()] = v.strip()
+        o["wait"] = w
+        s = s[m.end():].strip()
+    for tok in s.split():
+        if tok == "skip":
+            o["skip"] = True
+        elif "=" in tok:
+            k, v = tok.split("=", 1)
+            k, v = k.strip(), v.strip()
+            if k == "meta":
+                o["meta"] = v.lower() not in ("0", "false", "no")
+            elif k == "expect":
+                o["expect"] = v
+            elif k == "need":
+                o["need"] = v
+            elif k in ("rule", "tb", "table", "part", "fixed", "metric",
+                       "col", "op", "thr"):
+                o["table" if k == "table" else k] = v
+            else:
+                raise ParseError("%s:%d  @check 不认识的参数：%s" % (path, ln, tok))
+        elif tok:
+            raise ParseError("%s:%d  @check 参数无法识别：%s" % (path, ln, tok))
+    if o.get("rule") or o.get("tb"):
+        if o["mode"] == "assert":
+            raise ParseError("%s:%d  rule/tb 与 assert 不能同时用" % (path, ln))
+        if o["wait"]:
+            raise ParseError("%s:%d  rule/tb 模式不支持 wait" % (path, ln))
+        o["mode"] = "tb"
+    if o["skip"] and (o["mode"] == "assert" or o["expect"]):
+        raise ParseError("%s:%d  @check skip 不能和 assert/expect 同时用" % (path, ln))
+    if o["mode"] == "assert" and o["wait"]:
+        raise ParseError("%s:%d  assert 不支持 wait" % (path, ln))
+    return o
+
+
+# ---------------------------------------------------------------- Job
+
+class Job(object):
+    def __init__(self, path, base_dir, var_defs, nodes):
+        self.path = path
+        self.base_dir = base_dir
+        self.var_defs = var_defs
+        self.nodes = nodes
+
+    # ---------- 编译期校验 ----------
+
+    def validate(self):
+        names = {}
+        for v in self.var_defs:
+            if v.name in names:
+                raise ParseError("%s:%d  变量重复定义：%s" % (self.path, v.line, v.name))
+            names[v.name] = v
+
+        sql_names = []
+        for seg, _vals in self._iterate_static():
+            if seg.name:
+                if seg.name in sql_names:
+                    raise ParseError("%s:%d  @sql 名字重复：%s"
+                                     % (self.path, seg.line, seg.name))
+                sql_names.append(seg.name)
+            if seg.save and seg.save[0] == "file" and seg.loops:
+                target = seg.save[1]
+                if not any(("${%s}" % lv) in target or ("{%s}" % lv) in target
+                           or ("$" + lv) in target for _ln, lv in seg.loops):
+                    raise ParseError(
+                        "%s:%d  @loop 内的 @save 文件路径必须含循环变量（如 ${%s}），否则会互相覆盖"
+                        % (self.path, seg.line, seg.loops[0][1]))
+        return True
+
+    def _iterate_static(self):
+        """不依赖变量值的遍历（只用于名字/落盘校验）。"""
+        out = []
+
+        def walk(nodes, loops):
+            for n in nodes:
+                if isinstance(n, Segment):
+                    out.append((n, loops))
+                else:
+                    walk(n.body, loops + [n.var])
+        walk(self.nodes, [])
+        return out
+
+    # ---------- 变量求值 ----------
+
+    def eval_vars(self, rt):
+        ctx = CTX()
+        for v in self.var_defs:
+            if v.kind == "str":
+                ctx.put(v.name, v.value)
+            elif v.kind in ("file", "run_file"):
+                p = v.value
+                if not os.path.isabs(p):
+                    p = os.path.join(self.base_dir, p)
+                if not os.path.isfile(p):
+                    raise VsqlError("%s:%d  <~ 文件不存在：%s" % (self.path, v.line, p))
+                with open(p, "r", encoding="utf-8") as f:
+                    content = f.read()
+                # 文件内容里的 ${X} 在 bind 阶段用“已定义变量”替换一次（不递归）
+                try:
+                    content = rt.render(content, ctx)
+                except KeyError as e:
+                    names = str(e).strip("'").split(";")
+                    raise VsqlError(
+                        "%s:%d  <~ 文件引用了未定义变量：%s（文件 %s）"
+                        % (self.path, v.line, ", ".join(names), p))
+                if v.kind == "run_file":
+                    self._bind_run(rt, ctx, v, content)
+                else:
+                    ctx.put(v.name, content)
+            elif v.kind == "run":
+                sql = rt.eval_expr(v.value, ctx) if v.expr else v.value
+                self._bind_run(rt, ctx, v, sql)
+            else:
+                try:
+                    ctx.put(v.name, rt.eval_expr(v.value, ctx))
+                except Exception as e:
+                    hint = ""
+                    if "not callable" in str(e):
+                        hint = "（vools API 在当前环境不可用，请在 p3 运行）"
+                    raise VsqlError("%s:%d  表达式求值失败（%s）%s：%s"
+                                    % (self.path, v.line, e, hint, v.value))
+        return ctx
+
+    def _bind_run(self, rt, ctx, v, sql):
+        tag = "@run_pg" if v.pg else "@run"
+        try:
+            val = rt.query_values(sql, vpg=v.pg)
+        except (RunRejected, RunShapeError) as e:
+            raise VsqlError("%s:%d  %s 失败：%s" % (self.path, v.line, tag, e))
+        except Exception as e:
+            raise VsqlError("%s:%d  %s 执行失败：%s: %s"
+                            % (self.path, v.line, tag, type(e).__name__, str(e)[:200]))
+        ctx.put(v.name, val)
+
+    # ---------- 展开 ----------
+
+    def iterate(self, ctx):
+        out = []
+
+        def walk(nodes, vals):
+            for n in nodes:
+                if isinstance(n, Segment):
+                    out.append((n, dict(vals)))
+                else:
+                    raw = ctx.get(n.var, "")
+                    parts = [p.strip() for p in str(raw).split(n.sep)]
+                    parts = [p for p in parts if p]
+                    if len(parts) > 100:
+                        raise VsqlError("%s:%d  @loop %s 展开 %d 次，超过 100 上限"
+                                        % (self.path, n.line, n.name, len(parts)))
+                    for p in parts:
+                        nv = dict(vals)
+                        nv[n.var] = p
+                        walk(n.body, nv)
+        walk(self.nodes, {})
+        return out
+
+    def _do_render(self, rt, ctx, seg, vals):
+        c = ctx.child(vals)
+        try:
+            return rt.render(seg.text, c), c
+        except KeyError as e:
+            names = str(e).strip("'").split(";")
+            raise MissingVar("%s:%d  %s  缺失变量：%s"
+                             % (self.path, seg.line, seg.name or "seg", ", ".join(names)))
+
+    # ---------- 输出 ----------
+
+    def emit_sql(self, rt, ctx=None, header=True):
+        ctx = ctx or self.eval_vars(rt)
+        items = self.iterate(ctx)
+        chunks = []
+        for idx, (seg, vals) in enumerate(items, 1):
+            sql, _c = self._do_render(rt, ctx, seg, vals)
+            # 纯 SQL（单段、无名字/修饰符/循环）不加头，保持零侵入
+            show = header and (len(items) > 1 or seg.name or seg.check or
+                               seg.save or vals)
+            if show:
+                tags = []
+                if seg.check_mode == "assert":
+                    tags.append("assert")
+                elif seg.check:
+                    tags.append("check")
+                o = seg.check_opts or {}
+                if o.get("skip"):
+                    tags.append("skip")
+                if o.get("wait"):
+                    tags.append("wait")
+                if o.get("need"):
+                    tags.append("need=" + str(o["need"]))
+                if o.get("expect"):
+                    tags.append("expect=" + str(o["expect"]))
+                if seg.save:
+                    tags.append("save")
+                loops = ", ".join(["%s=%s" % (k, v)
+                                   for k, v in seg.loop_display(vals).items()])
+                chunks.append("-- ===== %s (line %d%s) %s =====" % (
+                    seg.name or ("seg%d" % idx), seg.line,
+                    (", " + loops) if loops else "",
+                    ("[" + ",".join(tags) + "]") if tags else ""))
+            chunks.append(sql.strip())
+            chunks.append("")
+        return "\n".join(chunks).strip() + "\n"
+
+    def emit_plan(self, rt, ctx=None):
+        ctx = ctx or self.eval_vars(rt)
+        lines = ["# vsql plan  src=%s" % self.path]
+        for idx, (seg, vals) in enumerate(self.iterate(ctx), 1):
+            sql, _c = self._do_render(rt, ctx, seg, vals)
+            lines.append("[%d] name=%s line=%d loops=%s deps=%d%s%s" % (
+                idx, seg.name or "seg%d" % idx, seg.line,
+                ",".join(["%s=%s" % (k, v)
+                          for k, v in seg.loop_display(vals).items()]) or "-",
+                len(deps_of(sql)),
+                ("  " + seg.check_mode) if seg.check_mode else "",
+                ("  save:" + seg.save[0]) if seg.save else ""))
+            for t in deps_of(sql):
+                lines.append("      dep %s" % t)
+        lines.append("vars: " + ", ".join(sorted(ctx.keys())))
+        return "\n".join(lines) + "\n"
+
+    def deps(self, rt, ctx=None):
+        ctx = ctx or self.eval_vars(rt)
+        seen, out = set(), []
+        for seg, vals in self.iterate(ctx):
+            sql, _c = self._do_render(rt, ctx, seg, vals)
+            for t in deps_of(sql):
+                low = t.lower()
+                if low not in seen:
+                    seen.add(low)
+                    out.append(t)
+        return out
+
+    # ---------- 执行 ----------
+
+    def _need_of(self, opts, rt):
+        need = (opts or {}).get("need")
+        if not need:
+            return None
+        if str(need).lower() == "run_date":
+            return rt.run_date or None
+        return str(need)
+
+    def _meta_check(self, rt, tag, sql, opts, cache, log):
+        tables = deps_of(sql)
+        if not tables:
+            log("[%s] check: 无依赖表，跳过" % tag)
+            return
+        need = self._need_of(opts, rt)
+        wait = (opts or {}).get("wait")
+        try:
+            if wait:
+                good, fails = rt.check_tables_wait(
+                    tables, need=need,
+                    interval=wait.get("interval", 120),
+                    timeout=wait.get("timeout", 1800))
+            else:
+                good, fails = rt.check_tables(tables, need=need, cache=cache)
+        except RuntimeError as e:
+            raise VsqlError("%s  %s" % (tag, e))
+        if not good:
+            msg = ["%s  依赖表未更新：%d/%d" % (tag, len(fails), len(tables))]
+            for t, last, why in fails:
+                msg.append("  x %s  last=%s  %s" % (t, last, why))
+            raise CheckFailed("\n".join(msg))
+        log("[%s] check: %d/%d 张表已更新" % (tag, len(tables), len(tables)))
+
+    def _tb_check(self, rt, tag, opts, log):
+        """@check rule=... / @check tb=...：查 vic_tb_part_daily + 规则判定。"""
+        rd = getattr(rt, "run_date", None)
+        try:
+            if opts.get("rule"):
+                r = rt.check_rule(opts["rule"], rd)
+            else:
+                r = rt.check_inline(opts, rd)
+        except Exception as e:
+            raise VsqlError("%s  check 执行异常：%s" % (tag, e))
+        if not r.get("ready"):
+            raise CheckFailed("%s  依赖未就绪：%s" % (tag, r.get("reason")))
+        log("[%s] check: %s" % (tag, r.get("reason") or "ok"))
+
+    def run(self, rt=None, check=False, dry_run=False, log=None, cache=None, sink=None):
+        rt = rt or default_runtime(log=log)
+        log = log or rt.log
+        ctx = self.eval_vars(rt)
+        cache = {} if cache is None else cache
+        ok_n = assert_n = skip_n = 0
+        for idx, (seg, vals) in enumerate(self.iterate(ctx), 1):
+            tag = seg.name or ("seg%d" % idx)
+            disp = seg.loop_display(vals)
+            if disp:
+                tag = "[%s] %s" % (", ".join(["%s=%s" % (k, v) for k, v in disp.items()]), tag)
+            sql, c = self._do_render(rt, ctx, seg, vals)
+            opts = seg.check_opts or {}
+
+            # ---- assert：这段 SQL 本身是断言，不执行业务 ----
+            if seg.check_mode == "assert":
+                try:
+                    val = rt.assert_value(sql, expect=opts.get("expect"))
+                except AssertShapeError as e:
+                    raise VsqlError("%s  assert 结构不对：%s" % (tag, e))
+                except AssertFailed as e:
+                    raise VsqlError("%s  assert 未通过：%s" % (tag, e))
+                except RunRejected as e:
+                    raise VsqlError("%s  %s" % (tag, e))
+                log("[%s] assert ok（值=%s）" % (tag, val))
+                if opts.get("meta"):
+                    self._meta_check(rt, tag, sql, opts, cache, log)
+                assert_n += 1
+                continue
+
+            # ---- meta 闸门 ----
+            if (seg.check or check) and not opts.get("skip"):
+                if opts.get("rule") or opts.get("tb"):
+                    self._tb_check(rt, tag, opts, log)
+                else:
+                    self._meta_check(rt, tag, sql, opts, cache, log)
+
+            if seg.save:
+                mode, target = seg.save
+                tgt = rt.render(target, c) if ("$" in target or "{" in target) else target
+                rt.save_sql(sql, tgt, seg.name, disp)
+
+            if dry_run:
+                skip_n += 1
+                log("[%s] dry-run，跳过执行" % tag)
+            else:
+                stmts = split_statements(sql)
+                for k, st in enumerate(stmts, 1):
+                    res = rt.run_statement(st)
+                    if sink is not None:
+                        sink({"tag": tag, "seg": seg, "sql": st,
+                              "idx": k, "total": len(stmts), "res": res})
+                ok_n += 1
+                log("[%s] ok (%d 条)" % (tag, len(stmts)))
+        return {"executed": ok_n, "asserted": assert_n, "dry_run": skip_n}
+
+
+# ---------------------------------------------------------------- 入口
+
+def compile_file(path):
+    with open(path, "r", encoding="utf-8") as f:
+        return compile_text(f.read(), path)
+
+
+def _build_rt(args):
+    run_date = args.date
+    if not run_date:
+        import datetime
+        run_date = datetime.date.today().strftime("%Y%m%d")
+    return default_runtime(run_date=run_date, log=lambda m: sys.stderr.write(m + "\n"))
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="vsql", description="SQL 注解薄层（P0）")
+    p.add_argument("cmd", choices=["emit-sql", "emit-plan", "deps", "run"])
+    p.add_argument("file")
+    p.add_argument("--date", default="", help="run_date，如 20261113（默认今天）")
+    p.add_argument("--check", action="store_true", help="对所有段开启元数据检查")
+    p.add_argument("--dry-run", action="store_true", help="只渲染/检查，不执行")
+    args = p.parse_args(argv)
+
+    try:
+        job = compile_file(args.file)
+        rt = _build_rt(args)
+        if args.cmd == "emit-sql":
+            sys.stdout.write(job.emit_sql(rt))
+        elif args.cmd == "emit-plan":
+            sys.stdout.write(job.emit_plan(rt))
+        elif args.cmd == "deps":
+            for t in job.deps(rt):
+                sys.stdout.write(t + "\n")
+        else:
+            r = job.run(rt=rt, check=args.check, dry_run=args.dry_run)
+            sys.stdout.write("done: %s\n" % r)
+        return 0
+    except VsqlError as e:
+        sys.stderr.write("ERROR: %s\n" % e)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

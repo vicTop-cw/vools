@@ -1,0 +1,223 @@
+# -*- coding: utf-8 -*-
+"""vools.sql.vsql 单测（T0.2.2 配套，验收断言 A2.1/A2.2/A2.4 + py3.6 守卫）。
+
+真源回归（A2.1）：测试内以 sys.path 注入方式加载 Clip 真源模块
+D:/work/Clip/Jump/common/vsql.py（只读，仅测试用）；真源不在本机时 skip。
+"""
+import ast
+import inspect
+import os
+import subprocess
+import sys
+
+import pytest
+
+from vools.sql import vsql
+
+CLIP_COMMON = "D:/work/Clip/Jump/common"
+
+REPO_ROOT = os.path.abspath(os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."))
+
+_NOOP_LOG = lambda m: None                  # noqa: E731
+
+
+def _load_true_vsql():
+    if not os.path.isdir(CLIP_COMMON):
+        pytest.skip("Clip 真源目录不在本机: %s" % CLIP_COMMON)
+    if CLIP_COMMON not in sys.path:
+        sys.path.insert(0, CLIP_COMMON)
+    import vsql as tv
+    return tv
+
+
+def _rt(run_date="20261113", **kw):
+    kw.setdefault("log", _NOOP_LOG)
+    return vsql.Runtime(run_date=run_date, **kw)
+
+
+# 与真源回归共用的样例（覆盖 @var / @sql / @save / @check skip / @loop / 透传）
+SAMPLE = """--@var {
+    NAME <- 'foo' ;
+    MONS <- '202601,202602' ;
+}
+--@sql load_month
+--@save dir:'OUT'
+select * from db.t where ds in (${NAME}) ;
+--@loop mon_loop(MONS) {
+    --@check skip
+    select 1 from db.x where ds='${MONS}' ;
+}
+merge into db.m using db.s on db.m.k = db.s.k when matched then update set * ;
+"""
+
+
+# ==================== A2.1 对外签名与行为不变（真源回归） ====================
+
+def test_a2_1_compile_text_signature_and_regression():
+    tv = _load_true_vsql()
+    ours = vsql.compile_text(SAMPLE, "sample.vsql")
+    theirs = tv.compile_text(SAMPLE, "sample.vsql")
+    rt_o = _rt()
+    rt_t = tv.Runtime(run_date="20261113", log=_NOOP_LOG)
+    # 同一 IR + 同一渲染逻辑 -> 输出逐字一致
+    assert ours.emit_sql(rt_o) == theirs.emit_sql(rt_t)
+    assert ours.emit_plan(rt_o) == theirs.emit_plan(rt_t)
+    assert ours.deps(rt_o) == theirs.deps(rt_t)
+    # 签名不变
+    assert vsql.compile_text.__code__.co_varnames[:2] == ("text", "path")
+
+
+def test_a2_1_compile_file_signature_and_regression(tmpdir):
+    tv = _load_true_vsql()
+    p = os.path.join(str(tmpdir), "job.vsql")
+    with open(p, "w", encoding="utf-8", newline="\n") as f:
+        f.write(SAMPLE)
+    ours = vsql.compile_file(p)
+    theirs = tv.compile_file(p)
+    assert ours.emit_sql(_rt()) == theirs.emit_sql(
+        tv.Runtime(run_date="20261113", log=_NOOP_LOG))
+    assert vsql.compile_file.__code__.co_varnames[:1] == ("path",)
+
+
+def test_a2_1_pure_sql_zero_intrusion():
+    """纯 SQL（单段、无修饰符/变量）emit 不加头，保持零侵入（真源行为）。"""
+    text = "select 1 from db.a ;\n"
+    job = vsql.compile_text(text)
+    out = job.emit_sql(_rt())
+    # 零侵入：单段无修饰符不加头，SQL 文本原样透传（含末尾 ;）
+    assert out == "select 1 from db.a ;\n"
+    assert "=====" not in out
+
+
+# ==================== A2.2 四类各 2 例 ====================
+
+def test_a2_2_var_substitution_two_cases():
+    # 例 1：${X} 形态
+    job = vsql.compile_text(
+        "--@var { A <- '20261101' ; }\nselect * from db.t where ds='${A}' ;\n")
+    out = job.emit_sql(_rt())
+    assert "ds='20261101'" in out
+    # 例 2：$X 形态 + 表达式求值
+    job2 = vsql.compile_text(
+        "--@var { B <- '2026' ; Y <- B + '1101' ; }\n"
+        "select * from db.u where ds=$Y ;\n")
+    out2 = job2.emit_sql(_rt())
+    assert "ds=20261101" in out2
+    # 补充：缺失变量 -> MissingVar
+    with pytest.raises(vsql.MissingVar):
+        vsql.compile_text("select * from db.t where ds='${NOPE}' ;").emit_sql(_rt())
+
+
+def test_a2_2_loop_expansion_two_cases():
+    # 例 1：默认分隔符 ,
+    job = vsql.compile_text(
+        "--@var { MONS <- '202601,202602' ; }\n"
+        "--@loop mon_loop(MONS) {\n"
+        "    select 1 from db.x where ds='${MONS}' ;\n"
+        "}\n")
+    out = job.emit_sql(_rt())
+    assert out.count("ds='202601'") == 1
+    assert out.count("ds='202602'") == 1
+    assert "mon_loop=202601" in out and "mon_loop=202602" in out
+    # 例 2：自定义分隔符 |（管道分隔非 SQL 逗号串）
+    job2 = vsql.compile_text(
+        "--@var { DSS <- '202601|202602' ; }\n"
+        "--@loop day_loop(DSS, '|') {\n"
+        "    select 2 from db.y where ds='${DSS}' ;\n"
+        "}\n")
+    out2 = job2.emit_sql(_rt())
+    assert out2.count("ds='202601'") == 1
+    assert out2.count("ds='202602'") == 1
+
+
+def _stale_gmt(table):
+    return [{"modify_time": "2020-01-01 00:00:00"}]
+
+
+def test_a2_2_check_failed_two_cases():
+    # 例 1：依赖表未更新（注入 get_modify_times 返回旧时间）-> CheckFailed
+    rt = vsql.Runtime(run_date="20261124", get_modify_times=_stale_gmt,
+                      prod_today=lambda: "2026-11-24", log=_NOOP_LOG)
+    job = vsql.compile_text(
+        "--@check\ninsert overwrite table db.a select * from db.src ;\n")
+    with pytest.raises(vsql.CheckFailed) as ei:
+        job.run(rt=rt)
+    assert "依赖表未更新" in str(ei.value)
+    # 例 2：need= 指定日期与实际更新日期不符 -> CheckFailed
+    def fresh_gmt(table):
+        return [{"modify_time": "2026-11-24 10:00:00"}]
+    rt2 = vsql.Runtime(run_date="20261124", get_modify_times=fresh_gmt,
+                       prod_today=lambda: "2026-11-24", log=_NOOP_LOG)
+    job2 = vsql.compile_text(
+        "--@check need=20200101\nselect 1 from db.b ;\n")
+    with pytest.raises(vsql.CheckFailed) as ei2:
+        job2.run(rt=rt2)
+    assert "依赖表未更新" in str(ei2.value)
+
+
+def test_a2_2_unknown_statement_passthrough_two_cases():
+    # 例 1：ANALYZE 透传（无注解、无变量 -> 无头、原文不变）
+    job = vsql.compile_text("ANALYZE TABLE db.t COMPUTE STATISTICS ;\n")
+    assert job.emit_sql(_rt()) == "ANALYZE TABLE db.t COMPUTE STATISTICS ;\n"
+    # 例 2：MERGE ... ; UPDATE ... ; 多语句透传（按 ; 切分但文本不变）
+    text = ("merge into db.m using db.s on db.m.k = db.s.k "
+            "when matched then update set * ;\n"
+            "create index idx_k on db.m (k) ;\n")
+    job2 = vsql.compile_text(text)
+    out = job2.emit_sql(_rt())
+    assert "merge into db.m using db.s on db.m.k = db.s.k" in out
+    assert "create index idx_k on db.m (k)" in out
+
+
+# ==================== A2.4 无 pyspark 可 import；无 vDF 明确报错 ====================
+
+def test_a2_4_import_without_pyspark():
+    """子进程干净导入：vools.sql.vsql 全链不拉起 pyspark。"""
+    code = ("import sys; import vools.sql.vsql; "
+            "assert 'pyspark' not in sys.modules, 'pyspark leaked'; print('ok')")
+    out = subprocess.check_output(
+        [sys.executable, "-c", code], cwd=REPO_ROOT)
+    assert b"ok" in out
+
+
+def test_a2_4_run_sql_without_vdf_clear_error():
+    rt = vsql.Runtime()                      # 不注入 vdf
+    with pytest.raises(RuntimeError, match="vDF"):
+        rt.run_sql("select 1")
+    with pytest.raises(RuntimeError, match="vDF"):
+        rt.run_statement("select 1")
+
+
+# ==================== runtime 搬迁件行为（guard_readonly / deps_of 原样） ====================
+
+def test_runtime_guard_readonly_and_deps():
+    assert vsql.guard_readonly("select 1 from db.a") == "select 1 from db.a"
+    with pytest.raises(vsql.RunRejected):
+        vsql.guard_readonly("insert into db.a select * from db.b")
+    with pytest.raises(vsql.RunRejected):
+        vsql.guard_readonly("select 1; select 2")
+    assert vsql.deps_of(
+        "insert overwrite table db.t partition(ds) "
+        "select * from db.a join db.b on db.a.k = db.b.k") == ["db.a", "db.b"]
+    assert vsql.split_statements("select 1; select 'a;b'") == \
+        ["select 1", "select 'a;b'"]
+
+
+# ==================== py3.6 兼容守卫（A2.6 同口径，本叶模块） ====================
+
+def _assert_py36_safe_source(src, label):
+    tree = ast.parse(src, label)
+    for node in ast.walk(tree):
+        assert not isinstance(node, ast.JoinedStr), \
+            label + ": f-string not allowed (py3.6)"
+        assert not isinstance(node, ast.NamedExpr), \
+            label + ": walrus not allowed (py3.6)"
+
+
+def test_py36_safe_sources():
+    pkg_dir = os.path.dirname(inspect.getfile(vsql))
+    for name in ("__init__.py", "errors.py", "parser.py", "runtime.py"):
+        with open(os.path.join(pkg_dir, name), "r", encoding="utf-8") as f:
+            src = f.read()
+        _assert_py36_safe_source(src, name)

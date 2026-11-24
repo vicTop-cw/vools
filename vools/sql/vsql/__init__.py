@@ -1,0 +1,41 @@
+# -*- coding: utf-8 -*-
+"""vools.sql.vsql — vsql（SQL 注解 DSL 编译器）Python 版。
+
+搬迁自 Clip 真源 D:/work/Clip/Jump/common/{vsql.py, vsql_runtime.py}
+（2026-11-24 W2，计划 §3-W2），拆分为 errors / parser / runtime 三模块；
+对外 compile_text / compile_file 签名与行为不变（A2.1）。
+
+- errors.py  异常族：VsqlError / ParseError / MissingVar / CheckFailed / Unsupported
+- parser.py  @var/@loop/@check/@sql/@save 注解解析 -> IR（VarDef/Segment/LoopNode/Job）
+- runtime.py split_statements / deps_of / guard_readonly / Runtime（显式不 import
+  pyspark，vDF 由 Runtime(vdf=...) 注入）
+
+12 月 MoonBit 版（vsql-mbt）将共享同一 IR（plan.json schema v1，见 plan_schema.md）。
+"""
+from .errors import (
+    VsqlError, ParseError, MissingVar, CheckFailed, Unsupported,
+)
+from .runtime import (
+    Runtime, default_runtime, CTX,
+    strip_sql_noise, deps_of, split_statements, split_cte_select,
+    guard_readonly,
+    RunRejected, RunShapeError, AssertShapeError, AssertFailed,
+)
+from .parser import (
+    VarDef, Segment, LoopNode, Job,
+    compile_text, compile_file, main,
+)
+
+__all__ = [
+    # 异常族
+    "VsqlError", "ParseError", "MissingVar", "CheckFailed", "Unsupported",
+    "RunRejected", "RunShapeError", "AssertShapeError", "AssertFailed",
+    # IR 模型
+    "VarDef", "Segment", "LoopNode", "Job",
+    # 对外入口
+    "compile_text", "compile_file", "main",
+    # 运行时
+    "Runtime", "default_runtime", "CTX",
+    "strip_sql_noise", "deps_of", "split_statements", "split_cte_select",
+    "guard_readonly",
+]
