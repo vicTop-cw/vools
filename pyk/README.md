@@ -29,14 +29,33 @@ pip install vools-pyk
 pip install "vools-pyk[dev]"
 ```
 
+### p3 / 生产环境：请务必 `--no-deps`
+
+p3 自带 `pyspark 2.4.3` + JDK8、`pandas 0.22.0` / `numpy 1.14.0`。这些由系统提供，
+**不要**让 pip 再解析/升级依赖（会把 `numba 0.36.2` / `tensorflow 1.7.0` 顶坏）。
+生产安装一律走解压式（见 `scripts/install_p3.sh`），或在受控环境用：
+
+```bash
+pip install --no-deps vools-pyk
+```
+
+`pandas` / `numpy` / `pyspark` 只在 `[spark]` extra 中声明（默认不安装），
+下界已放宽到 p3 实际版本，不会触发升级。
+
+### 凭据分离
+
+PostgreSQL 账号/密码/DSN **不打包进 wheel**：走环境变量
+`PYK_PG_URL` / `PYK_PG_USER` / `PYK_PG_PASSWORD`（或密文 `*CIPHER` + `PYK_SECRET_KEY`），
+或 `~/.vools/config.py`。公开包内只有中性默认值。
+
 ### 依赖
 
-| 包 | 最低版本 |
-|---|---|
-| `vools` | >= 0.7.8 |
-| `pyspark` | >= 2.4.3 |
-| `pandas` | >= 0.24 |
-| `numpy` | >= 1.16 |
+| 包 | 最低版本 | 备注 |
+|---|---|---|
+| `vools` | >= 0.9.0 | 唯一硬依赖 |
+| `pyspark` | >= 2.4.3 | 仅 `[spark]` extra；p3 用系统自带 |
+| `pandas` | >= 0.22 | 仅 `[spark]` extra；对齐 p3 实际 0.22.0 |
+| `numpy` | >= 1.14 | 仅 `[spark]` extra；对齐 p3 实际 1.14.0 |
 
 支持 Python 3.6 – 3.13。
 

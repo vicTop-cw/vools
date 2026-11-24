@@ -5,8 +5,10 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "vools-pyk"
 version = "0.9.0"
+# 作者信息中性化（A7.5）：公开包不落任何指挥官账号/邮箱字面量。
+# 真实维护者信息通过仓库 README / LICENSE 的公开渠道承载，不进 wheel METADATA。
 authors = [
-    { name = "Victor", email = "victortop921129@gmail.com" },
+    { name = "vools maintainers", email = "maintainers@vools.invalid" },
 ]
 description = "vools 的 PySpark / PostgreSQL 集成子包（独立分发）"
 readme = "README.md"
@@ -42,10 +44,12 @@ dependencies = [
 [project.optional-dependencies]
 # Spark 运行时：仅在"用 pip 管理 pyspark"的场景装（本地开发 / 测试集群）。
 # 生产 p3 用系统 pyspark，装的时候直接 --no-deps 跳过。
+# 版本下界对齐 p3 实际环境（pandas 0.22.0 / numpy 1.14.0）：放宽到不触发升级，
+# 避免 pip 拉高版本后炸 numba 0.36.2 / tensorflow 1.7.0（计划 §W7 坑 1）。
 spark = [
     "pyspark>=2.4.3",
-    "pandas>=0.24",
-    "numpy>=1.16",
+    "pandas>=0.22",
+    "numpy>=1.14",
 ]
 # 若只装运行时依赖，pyspark/pandas/numpy 都已在 [spark] 里，无需 extra。
 # 这里保留 dev 用于开发测试。
