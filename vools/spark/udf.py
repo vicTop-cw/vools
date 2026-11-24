@@ -32,6 +32,7 @@ __all__ = [
     # 数组 UDF
     "array_sum_udf",
     # 统一入口
+    "register_udfs",
     "register_all_udfs",
 ]
 
@@ -402,11 +403,20 @@ _UDF_REGISTRY = {
 }
 
 
+def register_udfs(spark, mapping):
+    """按 {name: udf_func} 映射批量注册（供 json_udfs 等模块复用样板）。
+
+    本函数是注册样板唯一落点：调用方只负责构造映射，不自行循环 spark.udf.register。
+    """
+    for name, udf_func in (mapping or {}).items():
+        spark.udf.register(name, udf_func)
+    return mapping
+
+
 def register_all_udfs(spark):
     """一次性注册所有内置 UDF 到 SparkSession。
 
     参数:
         spark: pyspark.sql.SparkSession 实例
     """
-    for name, udf_func in _UDF_REGISTRY.items():
-        spark.udf.register(name, udf_func)
+    return register_udfs(spark, _UDF_REGISTRY)
