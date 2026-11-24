@@ -1,0 +1,73 @@
+# plan.json schema v1（vools.sql.vsql IR 序列化）
+
+状态：**定案（v1，字段写死）**，2026-11-24，W2（计划 §3-W2 / §7）。
+用途：12 月 MoonBit 版 `vsql-mbt` 消费同一份 plan.json 并 emit 等价 SQL；
+两侧由同一批 golden case 校验（`vools/sql/vsql/tests/golden/*.json`，届时补齐）。
+
+## 定位与不变量
+
+- plan.json 是**编译期 IR**：只含编译期可确定的注解与 SQL 原文。
+- SQL 文本（segment.text / var.value）保留 `$X` / `${X}` 占位符**原文**，
+  不烘焙运行时取值（`@run` 取数、表达式求值、`<~` 文件读入都是运行期行为）。
+- 变量求值、`@loop` 展开、渲染由各侧**运行时**完成；emit 等价性以
+  round-trip（A2.5）为基线：`compile_text -> job_to_plan -> plan_to_job`
+  后 `emit_sql` 与原 Job 逐字一致。
+- 字段一旦发布不得改名/删除；新增字段只能追加，读取方必须忽略未知字段
+  （向前兼容）；破坏性变更升 version。
+
+## 顶层对象
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `version` | int | 是 | 恒为 `1`（v1） |
+| `src` | string | 是 | 源 .vsql 路径（`<text>` 表示来自内存文本） |
+| `base_dir` | string | 否 | `<~` 相对路径的解析基准目录（空串表示未定） |
+| `vars` | array\<VarDef\> | 是 | 变量定义（按源文件出现顺序） |
+| `nodes` | array\<Node\> | 是 | 语句树（保持源文件顺序与嵌套） |
+
+## VarDef 对象
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `name` | string | 是 | 变量名 `[A-Za-z_]\w*` |
+| `kind` | string | 是 | `str` / `file` / `expr` / `run` / `run_file` |
+| `value` | string | 是 | 字面量 / 相对或绝对路径 / 表达式 / SQL 文本（占位符原文保留） |
+| `line` | int | 是 | 源文件行号（1 起） |
+| `pg` | bool | 是 | `@run_pg`（走 vPg）标记 |
+| `expr` | bool | 是 | `@run` 的 SQL 是否为表达式（需 eval） |
+
+## Node 对象（kind 判别）
+
+### segment
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `kind` | string | 是 | 恒为 `"segment"` |
+| `name` | string\|null | 是 | `@sql` 段名；未命名为 `null` |
+| `line` | int | 是 | 段起始行号 |
+| `text` | string | 是 | SQL 原文（注释保留；占位符原文保留） |
+| `check` | bool | 是 | 是否带 `@check` |
+| `check_mode` | string\|null | 是 | `meta` / `assert` / `tb` / null |
+| `check_opts` | object | 是 | `@check` 参数字典（`need`/`expect`/`skip`/`wait`/`rule`/`tb`/...；值均为 string/bool/嵌套 string 字典） |
+| `save` | [string, string]\|null | 是 | `["dir"|"file", target]`；未声明为 `null` |
+| `loops` | array\<[string, string]\> | 是 | 外层 `@loop` 的 `[loop名, 循环变量]` 链（由内到外的源文件顺序） |
+
+### loop
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `kind` | string | 是 | 恒为 `"loop"` |
+| `name` | string | 是 | 循环名（匿名时为解析器生成的 `loopN`） |
+| `var` | string | 是 | 循环变量名 |
+| `sep` | string | 是 | 分隔符（默认 `","`） |
+| `line` | int | 是 | `@loop` 行号 |
+| `body` | array\<Node\> | 是 | 循环体节点（可为 segment / 嵌套保留字段，v1 不允许嵌套 loop） |
+
+## 语义约束（两侧共同遵守）
+
+1. `vars[].name` 不得重复；`segment.name` 不得重复。
+2. `loop` 体内 `@save file` 的 target 必须含循环变量引用（`$X`/`${X}`/`{X}`）。
+3. `@loop` 展开次数上限 100（运行时行为，双方一致）。
+4. emit 等价性：对同一份 plan.json 与同一组注入（vDF/get_modify_times/
+   formatter/run_date），两侧 `emit_sql` 输出逐字一致。
+5. 未知 `kind` / 缺 `kind` / `version != 1` 一律拒绝并报错（fail-closed）。

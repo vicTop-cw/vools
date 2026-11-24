@@ -29,6 +29,9 @@ from .emitter import (
     VsqlSqlEmitter, SparkEmitter, PostgresEmitter,
     statement_to_ir, select_node, statement_node,
 )
+from .plan import (
+    SCHEMA_VERSION, PlanError, job_to_plan, plan_to_job, dump_plan, load_plan,
+)
 
 __all__ = [
     # 异常族
@@ -45,4 +48,7 @@ __all__ = [
     # 发射器（IR -> 方言 SQL；与 Dialect 抽象并存）
     "VsqlSqlEmitter", "SparkEmitter", "PostgresEmitter",
     "statement_to_ir", "select_node", "statement_node",
+    # plan.json schema v1（IR 序列化 / 重装载）
+    "SCHEMA_VERSION", "PlanError", "job_to_plan", "plan_to_job",
+    "dump_plan", "load_plan",
 ]
