@@ -356,6 +356,5 @@ Apache License 2.0 - 详见 [LICENSE](LICENSE) 文件
 
 ## 联系方式
 
-- 作者: Victor
-- 邮箱: victortop921129@gmail.com
-- 项目: https://github.com/vicTop-cw/vools
+- 维护者: vools maintainers（公开仓库 Issues 联系，不在分发包内留个人账号）
+- 项目: https://github.com/vools/vools

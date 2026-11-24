@@ -85,7 +85,7 @@ import importlib
 from typing import Any
 
 __version__ = "0.9.0"
-__author__ = "Victor"
+__author__ = "vools maintainers"
 __license__ = "Apache 2.0"
 
 # ============================================================================

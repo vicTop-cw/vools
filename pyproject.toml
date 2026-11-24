@@ -5,8 +5,9 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "vools"
 dynamic = ["version"]
+# 作者信息中性化（A7.5）：公开 wheel 不落任何指挥官账号/邮箱字面量。
 authors = [
-    { name = "Victor", email = "victortop921129@gmail.com" },
+    { name = "vools maintainers", email = "maintainers@vools.invalid" },
 ]
 description = "Python 函数式编程工具集"
 readme = "README.md"
