@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=40.8"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vools-clip"
+version = "0.1.0"
+description = "Clip task/deploy/codec utilities on top of vools core"
+requires-python = ">=3.6"
+dependencies = ["vools>=0.7.9"]
+
+[tool.setuptools]
+packages = ["vools", "vools.clip"]
+package-dir = {"" = "."}
