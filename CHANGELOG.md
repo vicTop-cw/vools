@@ -2,6 +2,24 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased] - vools 工具链升级（兼容破坏迁移说明）
+
+工具链升级批次 2 引入以下语义变化，旧调用点需按本节迁移（已获用户授权「允许破坏兼容，旧入口 shim 保留」）：
+
+- **vools.pyk.vkit（T0.3.1）**：`SHARE_DIR` 默认值不再写死 Clip 生产路径，改走
+  `vools.pyk.configs.share_dir()`（可用环境变量覆写）；`full_table(tb)` 的默认库不再硬编码
+  生产库名，改走 `configs.default_db()`。需要旧行为的调用点请显式设置 `vkit.SHARE_DIR`
+  或传 `full_table(tb, db=...)`。`ds` 系列仍为本地实现（`vools.datetime` 无等价函数）。
+- **vools.pyk.look_upon（T0.5.4）**：p3 表体系版以 pyk 冻结版为基线，
+  保留 `cli_execute` / `jsonb_encode` / `jsonb_decode` / DAG `deps`（含跨表
+  `deps_task_tables`）能力；模块级 `add_tasks` 接受 dict 任务与 default_* 参数，
+  不再限于 `List[str]`。回灌真源修复：模块级 `run_until_done` 现在无论成功或异常
+  均 `close()` JDBC 连接，避免带事务连接泄漏阻塞后续 DDL。`get_replaced_sql` 的
+  SQL 文件改由 `PYK_UPON_SQL_FILE` / `configs.upon_sql_file()` 指定，不再硬编码生产路径。
+  基于 sqlite3 的 A5.6 链路测试已覆盖 add_tasks → run_until_done → reset_tasks；
+  真机 PG（含 `FOR UPDATE SKIP LOCKED` 并发语义）待部署环境验证。
+- 精确 API 差异与逐条处置结论见 `fist-mbt/.fist-mbt/tmp/look_upon-diff.md`。
+
 ## [0.7.9] - 2026-10-13
 
 发出去的三个包：`vools 0.7.9`、`vools-bridges 0.7.9`、`vools-actus 0.7.9`。

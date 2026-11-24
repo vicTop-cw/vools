@@ -1670,7 +1670,12 @@ def run_until_done(task_function: Callable[[str], None],dbtable :str, worker_id:
         if worker_id is None:
             cnt = task_system.query(f"select * from public.{dbtable} where worker_id is not null and state in ('COMPLETED', 'FAILED','RUNNING','LOCKED') ").groupBy("worker_id").count().count()
             worker_id = f"auto_wk_id_{cnt+1}"
-        task_system.run_until_done(worker_id=worker_id, timeout_min=timeout_min, interval=interval,states=states)
+        try:
+            task_system.run_until_done(worker_id=worker_id, timeout_min=timeout_min, interval=interval,states=states)
+        finally:
+            # 回灌真源（Clip common/look_upon.py）修复：不 close 会把带事务的
+            # JDBC 连接漏在进程里，后续 DDL 会被它的锁排队等死。
+            task_system.close()
     except Exception as e:
         logger.exception(f"运行失败: {str(e)}")
         raise e
