@@ -291,7 +291,7 @@ class LookUponX(object):
         for v in values:
             rows = self.b.execute(
                 "INSERT INTO %s (value, max_retries) VALUES (?, ?) "
-                "ON CONFLICT (value) DO NOTHING" % self.table,
+                "ON CONFLICT (value) DO NOTHING RETURNING value" % self.table,
                 (v, self.max_retries))
             n += 1 if rows else 0
         return n
