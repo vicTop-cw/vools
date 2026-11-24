@@ -21,9 +21,9 @@ CSV (xh, content) 打包协议核心；压缩/base64 唯一真源（W1）。
 
 ## vools.sql.vsql
 
-SQL 注解 DSL 编译器；compile_text/compile_file 签名对齐真源（W2）。
+SQL 注解 DSL 编译器；compile_text/compile_file 签名对齐真源（W2）；@loop 并行模式对齐 Clip `vsql_parallel.py`（PG 任务表 + 多 engine 抢任务，psycopg2 可选依赖）。
 
-公开符号（36）：`VsqlError`, `ParseError`, `MissingVar`, `CheckFailed`, `Unsupported`, `RunRejected`, `RunShapeError`, `AssertShapeError`, `AssertFailed`, `VarDef`, `Segment`, `LoopNode`, `Job`, `compile_text`, `compile_file`, `main`, `Runtime`, `default_runtime`, `CTX`, `strip_sql_noise`, `deps_of`, `split_statements`, `split_cte_select`, `guard_readonly`, `VsqlSqlEmitter`, `SparkEmitter`, `PostgresEmitter`, `statement_to_ir`, `select_node`, `statement_node`, `SCHEMA_VERSION`, `PlanError`, `job_to_plan`, `plan_to_job`, `dump_plan`, `load_plan`
+公开符号（41）：`VsqlError`, `ParseError`, `MissingVar`, `CheckFailed`, `Unsupported`, `RunRejected`, `RunShapeError`, `AssertShapeError`, `AssertFailed`, `VarDef`, `Segment`, `LoopNode`, `Job`, `compile_text`, `compile_file`, `main`, `Runtime`, `default_runtime`, `CTX`, `strip_sql_noise`, `deps_of`, `split_statements`, `split_cte_select`, `guard_readonly`, `VsqlSqlEmitter`, `SparkEmitter`, `PostgresEmitter`, `statement_to_ir`, `select_node`, `statement_node`, `SCHEMA_VERSION`, `PlanError`, `job_to_plan`, `plan_to_job`, `dump_plan`, `load_plan`, `is_retryable`, `get_dsn`, `auto_engine_id`, `TaskQueue`, `run_parallel`
 
 ## vools.db.look_upon
 

@@ -22,6 +22,7 @@
 | `version` | int | 是 | 恒为 `1`（v1） |
 | `src` | string | 是 | 源 .vsql 路径（`<text>` 表示来自内存文本） |
 | `base_dir` | string | 否 | `<~` 相对路径的解析基准目录（空串表示未定） |
+| `source` | string | 否 | **v1 追加字段**：模板原文；`parallel.run_key` 批次键需要。旧 plan 缺省时按空串装载 |
 | `vars` | array\<VarDef\> | 是 | 变量定义（按源文件出现顺序） |
 | `nodes` | array\<Node\> | 是 | 语句树（保持源文件顺序与嵌套） |
 
@@ -61,6 +62,7 @@
 | `var` | string | 是 | 循环变量名 |
 | `sep` | string | 是 | 分隔符（默认 `","`） |
 | `line` | int | 是 | `@loop` 行号 |
+| `parallel_work_id` | string\|null | 否 | **v1 追加字段**：并行声明。`null`=串行；`""`=运行期决定 engine；非空=固定 engine 标识。旧 plan 缺省时按 `null`（串行）装载 |
 | `body` | array\<Node\> | 是 | 循环体节点（可为 segment / 嵌套保留字段，v1 不允许嵌套 loop） |
 
 ## 语义约束（两侧共同遵守）

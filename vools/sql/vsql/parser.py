@@ -31,6 +31,10 @@ DSL（薄层，注解全部可选；纯 SQL 可直接运行）：
         select ... where ds='${DSS}' ;
     }
 
+    --@loop mon_loop(DSS) parallel_work_id="" {     # 并行模式（PG 任务表）
+        ...                                          # 交给 vools.sql.vsql.parallel
+    }                                                # parallel_work_id 只能写最外层
+
 Python 3.6 兼容：不用 f-string / 海象 / dataclasses。
 """
 import argparse
@@ -89,11 +93,16 @@ class Segment(object):
 
 
 class LoopNode(object):
-    def __init__(self, name, var, sep, line):
+    def __init__(self, name, var, sep, line, parallel_work_id=None):
         self.name = name
         self.var = var
         self.sep = sep
         self.line = line
+        # parallel_work_id（对齐 Clip 真源 vsql.py:112-119，三态语义）：
+        #   None = 未声明（串行，行为完全不变）
+        #   ""   = 启用并行，engine 标识由运行期决定（--engine-id / VSQ_ENGINE_ID）
+        #   非空 = 固定 engine 标识（单机调试用，生产建议用 --engine-id 覆盖）
+        self.parallel_work_id = parallel_work_id
         self.body = []
 
 
@@ -101,8 +110,10 @@ class LoopNode(object):
 
 _ANN = re.compile(r"^@([A-Za-z_]+)\b(.*)$")
 _VAR_DEF = re.compile(r"^([A-Za-z_]\w*)\s*(<-|<~)\s*(.+)$", re.S)
+# 对齐 Clip：group(4) 收容 ")" 之后的行尾（{ 或 KV 选项），由下方逻辑自行判定
 _LOOP = re.compile(
-    r"^\s*([A-Za-z_]\w*)?\s*\(\s*([A-Za-z_]\w*)\s*(?:,\s*'(.+?)'\s*)?\)\s*(\{)?\s*$")
+    r"^\s*([A-Za-z_]\w*)?\s*\(\s*([A-Za-z_]\w*)\s*(?:,\s*'(.+?)'\s*)?\)\s*(.*)$")
+_LOOP_KV = re.compile(r'([A-Za-z_]\w*)\s*=\s*"([^"]*)"')
 _NAME = re.compile(r"^[A-Za-z_]\w*$")
 
 
@@ -251,20 +262,36 @@ def compile_text(text, path="<text>"):
         if name == "loop":
             m = _LOOP.match(rest)
             if not m:
-                err("@loop 语法错：@loop NAME(VAR[, 'sep']) {", ln)
+                err("@loop 语法错：@loop NAME(VAR[, 'sep']) "
+                    "[parallel_work_id=\"...\"] {", ln)
             lname = m.group(1) or ("loop%d" % (len(stack) + 1))
             lvar = m.group(2)
             sep = m.group(3) or ","
-            if m.group(4):
+            tail = (m.group(4) or "").strip()
+            # 行尾 KV 选项：目前仅支持 parallel_work_id（白名单），其余报错
+            opts = {}
+            for kv in _LOOP_KV.finditer(tail):
+                opts[kv.group(1).lower()] = kv.group(2)
+            unknown = set(opts) - set(["parallel_work_id"])
+            if unknown:
+                err("@loop 不支持参数：%s" % ", ".join(sorted(unknown)), ln)
+            if tail.endswith("{"):
                 i += 1
             else:
+                rest_tail = _LOOP_KV.sub("", tail).strip()
+                if rest_tail:
+                    err("@loop 行尾无法识别：%s" % rest_tail, ln)
                 if i + 1 >= n or lines[i + 1].strip() != "{":
                     err("@loop 后缺少 {", ln)
                 i += 2
-            node = LoopNode(lname, lvar, sep, ln)
+            node = LoopNode(lname, lvar, sep, ln,
+                            parallel_work_id=opts.get("parallel_work_id"))
             for (_, k, _o) in stack:
                 if k == "loop":
                     raise Unsupported("%s:%d  嵌套 @loop 不支持（P1）" % (path, ln))
+            if node.parallel_work_id is not None and stack:
+                raise Unsupported(
+                    "%s:%d  parallel_work_id 只能写在最外层 @loop" % (path, ln))
             cur_container().append(node)
             stack.append((node.body, "loop", node))
             continue
@@ -308,6 +335,7 @@ def compile_text(text, path="<text>"):
         raise ParseError("%s:%d  %s 块未闭合" % (path, obj.line, "@" + kind))
 
     job = Job(path, base_dir, var_defs, root)
+    job.source = text           # 模板原文：parallel 批次键 run_key 用（对齐 Clip）
     job.validate()
     return job
 
@@ -408,6 +436,7 @@ class Job(object):
         self.base_dir = base_dir
         self.var_defs = var_defs
         self.nodes = nodes
+        self.source = ""        # 模板原文（run_key 用；compile_text 会回填）
 
     # ---------- 编译期校验 ----------
 
@@ -646,6 +675,101 @@ class Job(object):
             raise CheckFailed("%s  依赖未就绪：%s" % (tag, r.get("reason")))
         log("[%s] check: %s" % (tag, r.get("reason") or "ok"))
 
+    # ---------- 并行支持（对齐 Clip 真源 vsql.py:565-600） ----------
+
+    def parallel_loop(self):
+        """返回声明了 parallel_work_id 的最外层 LoopNode；没有则 None（串行）。"""
+        for n in self.nodes:
+            if isinstance(n, LoopNode) and n.parallel_work_id is not None:
+                return n
+        return None
+
+    def groups(self, ctx):
+        """按「一次循环迭代」分组，供并行任务使用。
+
+        返回 [(vals, [seg, ...]), ...]，保持出现顺序。
+        一个任务 = 一次迭代内按原顺序执行的所有段，段间顺序不变。
+        """
+        grouped = []
+        for seg, vals in self.iterate(ctx):
+            key = tuple(sorted(vals.items()))
+            if grouped and grouped[-1][0] == key:
+                grouped[-1][1].append(seg)
+            else:
+                grouped.append((key, [seg], vals))
+        return [(vals, segs) for (_k, segs, vals) in grouped]
+
+    def run_key(self, ctx):
+        """批次键 = 模板绝对路径 + 全文 + 所有变量取值。
+
+        改模板或改变量（如 run_date / DSS）→ 新批次；重复启动同一批次 → 幂等复用。
+        """
+        import hashlib
+        h = hashlib.sha1()
+        for part in [os.path.abspath(self.path), self.source or ""]:
+            h.update(part.encode("utf-8"))
+            h.update(b"\x00")
+        for k in sorted(ctx.keys()):
+            h.update(("%s=%s" % (k, ctx[k])).encode("utf-8"))
+            h.update(b"\x00")
+        return h.hexdigest()
+
+    # ---------- 执行 ----------
+
+    def _exec_one(self, rt, ctx, seg, vals, check, dry_run, cache, log, idx, sink=None):
+        """执行单个段。返回 (kind, 语句数)，kind ∈ ok / assert / skip。
+
+        串行 run() 与并行任务共用本方法，保证两条路径语义一致
+        （对齐 Clip 真源 vsql.py:726-776）。
+        """
+        tag = seg.name or ("seg%d" % idx)
+        disp = seg.loop_display(vals)
+        if disp:
+            tag = "[%s] %s" % (", ".join(["%s=%s" % (k, v)
+                                          for k, v in disp.items()]), tag)
+        sql, c = self._do_render(rt, ctx, seg, vals)
+        opts = seg.check_opts or {}
+
+        # ---- assert：这段 SQL 本身是断言，不执行业务 ----
+        if seg.check_mode == "assert":
+            try:
+                val = rt.assert_value(sql, expect=opts.get("expect"))
+            except AssertShapeError as e:
+                raise VsqlError("%s  assert 结构不对：%s" % (tag, e))
+            except AssertFailed as e:
+                raise VsqlError("%s  assert 未通过：%s" % (tag, e))
+            except RunRejected as e:
+                raise VsqlError("%s  %s" % (tag, e))
+            log("[%s] assert ok（值=%s）" % (tag, val))
+            if opts.get("meta"):
+                self._meta_check(rt, tag, sql, opts, cache, log)
+            return ("assert", 0)
+
+        # ---- meta 闸门 ----
+        if (seg.check or check) and not opts.get("skip"):
+            if opts.get("rule") or opts.get("tb"):
+                self._tb_check(rt, tag, opts, log)
+            else:
+                self._meta_check(rt, tag, sql, opts, cache, log)
+
+        if seg.save:
+            mode, target = seg.save
+            tgt = rt.render(target, c) if ("$" in target or "{" in target) else target
+            rt.save_sql(sql, tgt, seg.name, disp)
+
+        if dry_run:
+            log("[%s] dry-run，跳过执行" % tag)
+            return ("skip", 0)
+
+        stmts = split_statements(sql)
+        for k, st in enumerate(stmts, 1):
+            res = rt.run_statement(st)
+            if sink is not None:
+                sink({"tag": tag, "seg": seg, "sql": st,
+                      "idx": k, "total": len(stmts), "res": res})
+        log("[%s] ok (%d 条)" % (tag, len(stmts)))
+        return ("ok", len(stmts))
+
     def run(self, rt=None, check=False, dry_run=False, log=None, cache=None, sink=None):
         rt = rt or default_runtime(log=log)
         log = log or rt.log
@@ -653,53 +777,14 @@ class Job(object):
         cache = {} if cache is None else cache
         ok_n = assert_n = skip_n = 0
         for idx, (seg, vals) in enumerate(self.iterate(ctx), 1):
-            tag = seg.name or ("seg%d" % idx)
-            disp = seg.loop_display(vals)
-            if disp:
-                tag = "[%s] %s" % (", ".join(["%s=%s" % (k, v) for k, v in disp.items()]), tag)
-            sql, c = self._do_render(rt, ctx, seg, vals)
-            opts = seg.check_opts or {}
-
-            # ---- assert：这段 SQL 本身是断言，不执行业务 ----
-            if seg.check_mode == "assert":
-                try:
-                    val = rt.assert_value(sql, expect=opts.get("expect"))
-                except AssertShapeError as e:
-                    raise VsqlError("%s  assert 结构不对：%s" % (tag, e))
-                except AssertFailed as e:
-                    raise VsqlError("%s  assert 未通过：%s" % (tag, e))
-                except RunRejected as e:
-                    raise VsqlError("%s  %s" % (tag, e))
-                log("[%s] assert ok（值=%s）" % (tag, val))
-                if opts.get("meta"):
-                    self._meta_check(rt, tag, sql, opts, cache, log)
-                assert_n += 1
-                continue
-
-            # ---- meta 闸门 ----
-            if (seg.check or check) and not opts.get("skip"):
-                if opts.get("rule") or opts.get("tb"):
-                    self._tb_check(rt, tag, opts, log)
-                else:
-                    self._meta_check(rt, tag, sql, opts, cache, log)
-
-            if seg.save:
-                mode, target = seg.save
-                tgt = rt.render(target, c) if ("$" in target or "{" in target) else target
-                rt.save_sql(sql, tgt, seg.name, disp)
-
-            if dry_run:
-                skip_n += 1
-                log("[%s] dry-run，跳过执行" % tag)
-            else:
-                stmts = split_statements(sql)
-                for k, st in enumerate(stmts, 1):
-                    res = rt.run_statement(st)
-                    if sink is not None:
-                        sink({"tag": tag, "seg": seg, "sql": st,
-                              "idx": k, "total": len(stmts), "res": res})
+            kind, _n = self._exec_one(rt, ctx, seg, vals, check, dry_run,
+                                      cache, log, idx, sink=sink)
+            if kind == "ok":
                 ok_n += 1
-                log("[%s] ok (%d 条)" % (tag, len(stmts)))
+            elif kind == "assert":
+                assert_n += 1
+            else:
+                skip_n += 1
         return {"executed": ok_n, "asserted": assert_n, "dry_run": skip_n}
 
 

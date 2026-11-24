@@ -40,6 +40,28 @@ All notable changes to this project will be documented in this file.
   (3) `vkit.full_table` 默认库从硬编码 `ddsai_biz_nycindy_share_work` 改为 `None`
   属静默行为漂移，不接受。A8.2 升级 human_steward 裁决，理论执行前提为三项阻断全部消除。
 
+**vsql 并行对齐（2026-11-24，Clip `vsql_parallel.py` 真源）**：
+
+- **解析器/IR（W2 增量）**：`@loop NAME(VAR) parallel_work_id="..."` 声明解析对齐真源。
+  `parallel_work_id` 三态：`None`（缺省，串行行为完全不变）/ `""`（运行期决定 engine）/
+  非空（固定 engine）。仅允许最外层 `@loop`，未知 KV 参数报 `ParseError`。
+  `Job` 新增 `parallel_loop()` / `groups(ctx)` / `run_key(ctx)` / `_exec_one()`，
+  `run()` 改为复用 `_exec_one()`，保证串行与并行任务执行语义一致（真源同构抽取）。
+- **新模块 `vools.sql.vsql.parallel`**：PG 任务表并行执行器——`TaskQueue`
+  （建表 / 幂等插入 / `FOR UPDATE SKIP LOCKED` 抢任务 / 完成与重试 / 过期回收 /
+  汇总与重置）、60s 独立连接心跳、资源类错误重试白名单、`run_parallel` 主循环、
+  `run/tasks/reset` CLI（`python -m vools.sql.vsql.parallel`）。
+  **vools 化差异**：psycopg2 改为可选导入（缺失只影响建 `TaskQueue`，不影响 import
+  全链）；DSN 可注入（`TaskQueue(dsn=...) > LUX_PG_DSN > vools.clip.vault`，不硬依赖
+  vault）；表名可用 `LUX_VSQL_TASK_TABLE` 覆盖（默认 `vic_vsql_tasks`，与真源协议兼容）。
+- **plan.json schema v1 追加两个可选字段**：顶层 `source`（模板原文，`run_key` 需要）与
+  `loop.parallel_work_id`。按 schema 兼容规则仅追加、读取缺字段时回退串行/空串，
+  旧 plan 仍可装载；`MOONBIT` 侧读取方忽略未知字段即可。
+- **验证**：`vools/tests/sql/test_vsql.py` 从 11 → 18 例（新增并行 KV 三态、白名单、
+  groups/run_key、plan round-trip、重试分类、`TaskQueue` fake DB-API 全链、
+  `run_parallel` 端到端）；py3.6 守卫扩展到 `plan.py`/`parallel.py`。
+  真 3.6.8 与 3.13.14 各 18 passed；sql 全套 39 passed；全仓 68 passed，零回归。
+
 ## [0.7.9] - 2026-10-13
 
 发出去的三个包：`vools 0.7.9`、`vools-bridges 0.7.9`、`vools-actus 0.7.9`。

@@ -224,7 +224,195 @@ def _assert_py36_safe_source(src, label):
 
 def test_py36_safe_sources():
     pkg_dir = os.path.dirname(inspect.getfile(vsql))
-    for name in ("__init__.py", "errors.py", "parser.py", "runtime.py"):
+    for name in ("__init__.py", "errors.py", "parser.py", "runtime.py",
+                 "plan.py", "parallel.py"):
         with open(os.path.join(pkg_dir, name), "r", encoding="utf-8") as f:
             src = f.read()
         _assert_py36_safe_source(src, name)
+
+
+# ==================== vsql 并行对齐（Clip vsql_parallel.py） ====================
+
+PARALLEL_SAMPLE = """--@var {
+    DSS <- '202601,202602' ;
+}
+--@loop mon_loop(DSS) __OPT__{
+    --@sql seg1
+    select 1 from db.x where ds='${DSS}' ;
+    --@sql seg2
+    select 2 from db.y where ds='${DSS}' ;
+}
+"""
+
+
+def _parallel_text(opt=""):
+    # 不用 str.format：SQL 里的 ${DSS} / @var{} 花括号会与 format 冲突。
+    return PARALLEL_SAMPLE.replace("__OPT__", opt)
+
+
+def _parallel_job(opt=""):
+    return vsql.compile_text(_parallel_text(opt), "parallel.vsql")
+
+
+def test_parallel_loop_kv_three_states():
+    """@loop 的 parallel_work_id 三态：缺省 None / 空串 / 固定值。"""
+    assert _parallel_job().nodes[0].parallel_work_id is None
+    assert _parallel_job('parallel_work_id="" ').nodes[0].parallel_work_id == ""
+    job = _parallel_job('parallel_work_id="eng-fixed" ')
+    assert job.nodes[0].parallel_work_id == "eng-fixed"
+    assert job.parallel_loop() is job.nodes[0]
+    assert _parallel_job().parallel_loop() is None
+
+
+def test_parallel_loop_kv_unknown_rejected():
+    """白名单：非 parallel_work_id 的 KV 必须为 ParseError。"""
+    with pytest.raises(vsql.ParseError) as ei:
+        _parallel_job('foo="bar" ')
+    assert "不支持参数" in str(ei.value)
+
+
+def test_parallel_groups_and_run_key():
+    """groups 按迭代分组（段顺序不变）；run_key 随模板/变量变化。"""
+    job = _parallel_job('parallel_work_id="" ')
+    ctx = job.eval_vars(_rt())
+    groups = job.groups(ctx)
+    assert len(groups) == 2                      # 202601 / 202602
+    assert len(groups[0][1]) == len(groups[1][1]) == 2   # 每次迭代 2 段
+    assert groups[0][0]["DSS"] == "202601"
+    k1 = job.run_key(ctx)
+    assert k1 == job.run_key(ctx)                # 稳定
+    ctx.put("DSS", "202603,202604")
+    assert job.run_key(ctx) != k1                # 变量变 -> 新批次
+    other = vsql.compile_text(_parallel_text('parallel_work_id="" ')
+                              + "--@sql extra\nselect 9 ;\n")
+    assert other.run_key(job.eval_vars(_rt())) != k1   # 模板变 -> 新批次
+
+
+def test_parallel_plan_roundtrip_keeps_declaration():
+    """plan.json v1 追加字段：并行声明与 source 必须 round-trip 保真。"""
+    job = _parallel_job('parallel_work_id="eng-fixed" ')
+    plan = vsql.job_to_plan(job)
+    assert plan["nodes"][0]["parallel_work_id"] == "eng-fixed"
+    assert plan["source"] == _parallel_text('parallel_work_id="eng-fixed" ')
+    restored = vsql.plan_to_job(plan)
+    assert restored.nodes[0].parallel_work_id == "eng-fixed"
+    # 旧 plan 缺追加字段 -> 兼容为串行
+    old = dict(plan)
+    old.pop("source")
+    old_nodes = [dict(n) for n in plan["nodes"]]
+    old_nodes[0].pop("parallel_work_id")
+    old["nodes"] = old_nodes
+    assert vsql.plan_to_job(old).nodes[0].parallel_work_id is None
+
+
+def test_parallel_is_retryable_and_dsn_injectable():
+    """资源类错误重试 / 代码类不重试；DSN 可注入，psycopg2 缺失不崩 import。"""
+    par = sys.modules.get("vools.sql.vsql.parallel") or __import__(
+        "vools.sql.vsql.parallel", fromlist=["is_retryable"])
+    assert par.is_retryable("OutOfMemoryError: Java heap space")
+    assert par.is_retryable("deadlock detected")
+    assert not par.is_retryable("SyntaxError: missing FROM")
+    assert not par.is_retryable("relation db.t does not exist")
+    assert callable(par.get_dsn) and callable(par.auto_engine_id)
+
+
+class _FakeCursor(object):
+    """最小 DB-API cursor：记录 SQL，按场景喂结果，不连真 PG。"""
+
+    def __init__(self, conn):
+        self.conn = conn
+        self.rowcount = 0
+        self._rows = []
+
+    def execute(self, sql, params=None):
+        low = sql.lower()
+        self.conn.sqls.append((sql, params))
+        if "for update skip locked" in low:
+            self.conn.claim_calls += 1
+            self._rows = ([(7, 1, "DSS=202601", '{"DSS": "202601"}', 0, 1)]
+                          if self.conn.claim_calls == 1 else [])
+        elif "select count(*)" in low:
+            self._rows = [(0,)] if self.conn.claim_calls else [(1,)]
+        elif "group by 1" in low:
+            self._rows = [("COMPLETED", 1)]
+        elif "select coalesce(retry_count" in low:
+            self._rows = [(0, 1)]
+        elif "select item_name" in low:
+            self._rows = []
+        else:
+            self._rows = []
+        if any(k in low for k in ("insert into", "update ", "delete from")):
+            self.rowcount = 1
+
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+
+    def fetchall(self):
+        return list(self._rows)
+
+    def close(self):
+        pass
+
+
+class _FakeConn(object):
+    def __init__(self):
+        self.sqls = []
+        self.claim_calls = 0
+        self.commits = 0
+        self.closed = False
+
+    def cursor(self):
+        return _FakeCursor(self)
+
+    def commit(self):
+        self.commits += 1
+
+    def close(self):
+        self.closed = True
+
+
+def _fake_task_queue(monkeypatch):
+    par = __import__("vools.sql.vsql.parallel", fromlist=["TaskQueue"])
+    fake = _FakeConn()
+    monkeypatch.setattr(par, "_psycopg2", type("_P", (), {"connect": lambda self, d: fake})())
+    monkeypatch.setattr(par.TaskQueue, "HEARTBEAT", 0)   # 不起真线程
+    q = par.TaskQueue(dsn="fake://dsn")
+    return q, fake
+
+
+def test_parallel_taskqueue_claim_done_retry(monkeypatch):
+    """TaskQueue：建表/幂等插入/FOR UPDATE SKIP LOCKED/重试与失败分类。"""
+    q, fake = _fake_task_queue(monkeypatch)
+    q.ensure_table()
+    assert any("create table" in s.lower() for s, _ in fake.sqls)
+    added = q.insert_items("rk", "job.vsql", [({"DSS": "202601"}, [1])])
+    assert added == 1
+    assert any("on conflict" in s.lower() for s, _ in fake.sqls)
+    row = q.claim("rk", "eng1")
+    assert row[1] == 1 and row[3] == '{"DSS": "202601"}'
+    assert any("for update skip locked" in s.lower() for s, _ in fake.sqls)
+    q.done(7, False, "OutOfMemoryError")        # 资源类 -> PENDING 且 retry+1
+    sqls = " ".join(s.lower() for s, _ in fake.sqls)
+    assert "state='pending'" in sqls and "retry_count=coalesce(retry_count,0)+1" in sqls
+    q.done(7, False, "SyntaxError: bad")        # 代码类 -> FAILED
+    assert "state='failed'" in " ".join(s.lower() for s, _ in fake.sqls)
+    assert q.summary("rk") == {"COMPLETED": 1}
+    q.close()
+    assert fake.closed
+
+
+def test_parallel_run_parallel_end_to_end(monkeypatch):
+    """run_parallel：插任务 → 抢 → 复用 _exec_one → 完成 → 收尾。"""
+    par = __import__("vools.sql.vsql.parallel", fromlist=["run_parallel"])
+    q, fake = _fake_task_queue(monkeypatch)
+    monkeypatch.setattr(par, "TaskQueue", lambda: q)
+    job = _parallel_job('parallel_work_id="" ')
+    rt = _rt()
+    logs = []
+    res = par.run_parallel(job, rt, "rk", "eng1", ctx=job.eval_vars(rt),
+                           dry_run=True, poll=0, log=logs.append)
+    assert res["items"] == 2 and res["failed"] == 0
+    assert any("run_key=rk" in m or "run_key=" in m for m in logs)
+    assert any("dry-run" in m for m in logs)     # _exec_one 复用证据
+    assert any("批次收尾" in m for m in logs)
+

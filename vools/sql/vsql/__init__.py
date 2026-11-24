@@ -32,6 +32,10 @@ from .emitter import (
 from .plan import (
     SCHEMA_VERSION, PlanError, job_to_plan, plan_to_job, dump_plan, load_plan,
 )
+# 并行执行器：psycopg2 可选导入（本模块 import 不依赖 psycopg2，见 parallel.py）
+from .parallel import (
+    is_retryable, get_dsn, auto_engine_id, TaskQueue, run_parallel,
+)
 
 __all__ = [
     # 异常族
@@ -51,4 +55,6 @@ __all__ = [
     # plan.json schema v1（IR 序列化 / 重装载）
     "SCHEMA_VERSION", "PlanError", "job_to_plan", "plan_to_job",
     "dump_plan", "load_plan",
+    # @loop 并行执行器（PG 任务表 + 多 engine 抢任务）
+    "is_retryable", "get_dsn", "auto_engine_id", "TaskQueue", "run_parallel",
 ]

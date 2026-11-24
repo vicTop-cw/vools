@@ -33,6 +33,8 @@ def job_to_plan(job):
         "version": SCHEMA_VERSION,
         "src": job.path,
         "base_dir": job.base_dir,
+        # v1 追加字段（向前兼容）：模板原文，parallel.run_key 需要；旧读取方忽略。
+        "source": getattr(job, "source", "") or "",
         "vars": [
             {
                 "name": v.name, "kind": v.kind, "value": v.value,
@@ -63,6 +65,8 @@ def plan_to_job(plan):
 
     nodes = _nodes_from_plan(plan["nodes"])
     job = Job(plan["src"], plan.get("base_dir") or "", var_defs, nodes)
+    # v1 追加字段（向前兼容）：缺该字段的旧 plan 仍可装载，source 留空。
+    job.source = plan.get("source", "") or ""
     job.validate()
     return job
 
@@ -106,6 +110,8 @@ def _nodes_to_plan(nodes):
             out.append({
                 "kind": "loop",
                 "name": n.name, "var": n.var, "sep": n.sep, "line": n.line,
+                # v1 追加字段：并行声明（None=串行；""=运行期 engine；非空=固定）
+                "parallel_work_id": getattr(n, "parallel_work_id", None),
                 "body": _nodes_to_plan(n.body),
             })
         else:
@@ -130,7 +136,8 @@ def _nodes_from_plan(nodes):
             out.append(seg)
         elif n["kind"] == "loop":
             node = LoopNode(n["name"], n["var"], n.get("sep", ","),
-                            n.get("line", 0))
+                            n.get("line", 0),
+                            parallel_work_id=n.get("parallel_work_id"))
             node.body = _nodes_from_plan(n.get("body") or [])
             out.append(node)
         else:
