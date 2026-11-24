@@ -134,6 +134,49 @@ def test_a4_2_no_duplicate_public_api_with_tb():
         set(["getCols", "get_all_partitions", "vicTableInfo"]))
 
 
+# ==================== A4.3 表名常量配置化 ====================
+
+def test_a4_3_table_names_from_configs(monkeypatch):
+    """env / configs 常量均可覆盖四张表名；restore 后模块常量复原。"""
+    import importlib
+    from vools.pyk import configs as cfg
+
+    try:
+        monkeypatch.setenv("PYK_TB_PART_DAILY", "custom_part_daily")
+        monkeypatch.setattr(cfg, "TB_COL_DAILY", "custom_col_daily")
+        reloaded = importlib.reload(tb_meta)
+        assert reloaded.T_PART == "custom_part_daily"
+        assert reloaded.T_COL == "custom_col_daily"
+        assert cfg.tb_meta_tables()["part"] == "custom_part_daily"
+        assert cfg.tb_meta_tables()["col"] == "custom_col_daily"
+    finally:
+        monkeypatch.undo()
+        importlib.reload(tb_meta)
+
+    assert tb_meta.T_PART == "vic_tb_part_daily"
+    assert tb_meta.T_COL == "vic_tb_col_daily"
+
+
+def test_a4_3_no_hardcoded_database_name():
+    """tb_meta / configs 内四张表不带生产库名前缀。"""
+    from vools.pyk import configs as cfg
+    for key in ("part", "rule", "col", "enum"):
+        table = cfg.tb_meta_tables()[key]
+        assert "." not in table
+        assert table.startswith("vic_tb_")
+    cfg_path = os.path.join(_PKG_DIR, "configs.py")
+    meta_path = os.path.join(_PKG_DIR, "tb_meta.py")
+    for path in (cfg_path, meta_path):
+        with open(path, "r", encoding="utf-8") as f:
+            src = f.read()
+        assert "ddsai_biz_nycindy_share_work" not in src
+        assert "nabops" not in src
+        assert "AAAAA/decos" not in src
+    with open(meta_path, "r", encoding="utf-8") as f:
+        meta_src = f.read()
+    assert '"vic_tb_part_daily"' not in meta_src   # 常量只在 configs 定义
+
+
 # ==================== py3.6 兼容守卫（getattr 降级，弹回#1 沿用） ====================
 
 def _assert_py36_safe_source(src, label):

@@ -17,14 +17,17 @@ from __future__ import absolute_import
 
 import datetime
 
+from . import configs as _configs
 from . import tb as _tb
 from . import vkit as _vkit
 
-# 四张元数据表（不带库名；T0.4.2 由 configs 统一配置）
-T_PART = "vic_tb_part_daily"
-T_RULE = "vic_tb_check_rule"
-T_COL = "vic_tb_col_daily"
-T_ENUM = "vic_tb_enum_daily"
+# 四张元数据表模块级常量（不带库名）。值来自 pyk.configs.tb_meta_tables()，
+# 可用 PYK_TB_PART_DAILY 等环境变量 / configs 常量覆盖（A4.3）。
+_TABLES = _configs.tb_meta_tables()
+T_PART = _TABLES["part"]
+T_RULE = _TABLES["rule"]
+T_COL = _TABLES["col"]
+T_ENUM = _TABLES["enum"]
 
 DS_KEYS = ("ds", "dt", "date", "p_date")
 DEFAULT_ENUM_MAX = 50

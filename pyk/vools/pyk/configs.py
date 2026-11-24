@@ -46,6 +46,11 @@ __all__ = [
     "default_db",
     "UPON_SQL_FILE",
     "upon_sql_file",
+    "TB_PART_DAILY",
+    "TB_CHECK_RULE",
+    "TB_COL_DAILY",
+    "TB_ENUM_DAILY",
+    "tb_meta_tables",
     "PG_JAR",
     "pg_jar",
     "encrypt_secret",
@@ -100,6 +105,14 @@ _DEFAULT_DB: str = "default"
 # look_upon 默认 SQL 文件路径（get_replaced_sql / run_doneEx 用）；
 # 生产填 env PYK_UPON_SQL_FILE 或显式覆写，公开库留空（未配置时 look_upon 会明确报错）
 UPON_SQL_FILE: str = ""
+
+# tb_meta 四张元数据表（只写表名，不写库名；库名由调用方 db 参数 / default_db() 决定）。
+# 生产可用 env PYK_TB_PART_DAILY / PYK_TB_CHECK_RULE / PYK_TB_COL_DAILY /
+# PYK_TB_ENUM_DAILY 覆写，或在部署配置里直接改下列常量。
+TB_PART_DAILY: str = "vic_tb_part_daily"
+TB_CHECK_RULE: str = "vic_tb_check_rule"
+TB_COL_DAILY: str = "vic_tb_col_daily"
+TB_ENUM_DAILY: str = "vic_tb_enum_daily"
 
 # PostgreSQL JDBC 驱动 jar 路径（look_upon query / spark 侧 JDBC 读 PG 用）；
 # 生产填 env PYK_PG_JAR 或显式覆写，公开库留空（未配置时 look_upon 会明确报错）
@@ -205,6 +218,20 @@ def upon_sql_file() -> str:
     未配置时返回空串——调用方应明确报错，而不是静默去读一个不存在/未知的路径。
     """
     return os.environ.get("PYK_UPON_SQL_FILE", UPON_SQL_FILE)
+
+
+def tb_meta_tables() -> Dict[str, str]:
+    """tb_meta 四张元数据表名（env PYK_TB_* > 本文件常量 > 中性默认）。
+
+    Returns:
+        dict: part / rule / col / enum 四键 -> 表名（不含库名）。
+    """
+    return {
+        "part": os.environ.get("PYK_TB_PART_DAILY", TB_PART_DAILY),
+        "rule": os.environ.get("PYK_TB_CHECK_RULE", TB_CHECK_RULE),
+        "col": os.environ.get("PYK_TB_COL_DAILY", TB_COL_DAILY),
+        "enum": os.environ.get("PYK_TB_ENUM_DAILY", TB_ENUM_DAILY),
+    }
 
 
 def pg_jar() -> str:
