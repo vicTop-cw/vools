@@ -20,6 +20,26 @@ All notable changes to this project will be documented in this file.
   真机 PG（含 `FOR UPDATE SKIP LOCKED` 并发语义）待部署环境验证。
 - 精确 API 差异与逐条处置结论见 `fist-mbt/.fist-mbt/tmp/look_upon-diff.md`。
 
+末批（W7/W8/W9）交付与遗留：
+
+- **vools-clip（W9）**：新增独立 sidecar 包 `vools-clip`（namespace `vools/clip/`），
+  承载 task/deploy/codec/vault/channel；压缩/base64 复用 `vools.data.pack`。
+  `pip install -e vools-clip` 为开发态；部署态 wheel 解压式安装（A9.6，pip list 不变）。
+- **依赖声明（W7）**：`vools-pyk` 的 `pandas`/`numpy` 下界放宽到 p3 实际版本
+  （>=0.22 / >=1.14），仅 `[spark]` extra；生产安装一律 `--no-deps`。
+  作者/邮箱元数据中性化（A7.5：分发 wheel 内无账号字面量）。
+- **产物（W7）**：`scripts/smoke.py`（pack/vsql/vkit 冒烟，不依赖 PG）、
+  `scripts/check_wheels.py`（A7.1 无 __pycache__ 校验）、`scripts/install_p3.sh`（解压式安装）。
+- **文档一致性（W8）**：新增 `docs/MODULES.md`，由 `scripts/check_modules_doc.py`
+  与 6 个模块 `__all__` 逐字符号比对（A8.3 通过）。
+- **A8.2（Clip 侧 shim 化）本轮未执行**：回灌清单 `fist-mbt/docs/sync-back.md` 与
+  8 个候选文件的备份（`D:/work/Clip/Jump/common/_backup_shim_20261124/`，6506 行，可逆）
+  已就绪，但**未改写任何 Clip 生产文件**。三项阻断（主理人 2026-11-24 终局裁决）：
+  (1) Clip 真源目录在仓库外、无 git/CI 兜底且 `p0_mail_replay.log` 当日仍在写（活跃生产），
+  不授权改写；(2) p2/p3 是否已部署 `vools-pyk` 未知，未部署时 re-export 必然 import 失败；
+  (3) `vkit.full_table` 默认库从硬编码 `ddsai_biz_nycindy_share_work` 改为 `None`
+  属静默行为漂移，不接受。A8.2 升级 human_steward 裁决，理论执行前提为三项阻断全部消除。
+
 ## [0.7.9] - 2026-10-13
 
 发出去的三个包：`vools 0.7.9`、`vools-bridges 0.7.9`、`vools-actus 0.7.9`。

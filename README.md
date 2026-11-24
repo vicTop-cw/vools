@@ -252,6 +252,8 @@ vools/
 ## 详细文档
 
 - [用户指南](USER_GUIDE.md)
+- [模块 API 索引（W1–W6）](docs/MODULES.md)（与代码 `__all__` 脚本比对）
+- [vools-pyk 文档](pyk/README.md)（PySpark/PG 集成，独立包）
 - [快速入门](docs/getting-started/quickstart.md)
 - [函数式编程](docs/functional/index.md)
 - [响应式编程](docs/reactive/index.md)
@@ -304,6 +306,8 @@ vools/
 ## 详细文档
 
 - [用户指南](USER_GUIDE.md)
+- [模块 API 索引（W1–W6）](docs/MODULES.md)（与代码 `__all__` 脚本比对）
+- [vools-pyk 文档](pyk/README.md)（PySpark/PG 集成，独立包）
 - [快速入门](docs/getting-started/quickstart.md)
 - [函数式编程](docs/functional/index.md)
 - [响应式编程](docs/reactive/index.md)
