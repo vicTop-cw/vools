@@ -1,0 +1,195 @@
+# -*- coding: utf-8 -*-
+"""vools.sql.core.emitter / vools.sql.vsql.emitter 单测（T0.2.2，A2.3 等）。
+
+覆盖：
+- A2.3 INSERT + WITH 位置重排（spark 2.4.3 形态 vs PostgreSQL 形态各一例）
+- SqlEmitter 注册表：register/get/default/override/unregister/list/has
+- 与 register_dialect 并存（Dialect 不加必填抽象方法，第三方鸭子方言不受影响）
+- 未知语句/节点原样透传
+- import 链无 pyspark（含 emitter）
+"""
+import ast
+import inspect
+import os
+import subprocess
+import sys
+
+import pytest
+
+from vools.sql.core.emitter import (
+    SqlEmitter, EmitterExistsError, UnknownEmitterError,
+    register_emitter, get_emitter, has_emitter, list_emitters,
+    unregister_emitter, default_emitter_name,
+)
+from vools.sql.core.dialect import Dialect, register_dialect, get_dialect
+from vools.sql.vsql.emitter import (
+    SparkEmitter, PostgresEmitter, statement_to_ir,
+)
+
+REPO_ROOT = os.path.abspath(os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."))
+
+_INSERT_WITH = ("INSERT INTO db.t WITH x AS (SELECT k, v FROM db.src) "
+                "SELECT k, v FROM x")
+
+
+# ==================== A2.3 INSERT + WITH 位置重排 ====================
+
+def test_a2_3_spark_emitter_hoists_cte_before_insert():
+    node = statement_to_ir(_INSERT_WITH)
+    assert node["kind"] == "insert"
+    out = get_emitter("spark").emit_node(node)
+    # Spark 2.4.3 合法形态：WITH 在最前（与真源 run_statement 重排形态一致）
+    assert out == ("WITH x AS (SELECT k, v FROM db.src) "
+                   "INSERT INTO db.t SELECT k, v FROM x")
+
+
+def test_a2_3_postgres_emitter_keeps_cte_on_select_side():
+    node = statement_to_ir(_INSERT_WITH)
+    out = get_emitter("postgres").emit_node(node)
+    # PostgreSQL 合法形态：WITH 直接挂在 INSERT 的 SELECT 侧，原文不改写
+    assert out == _INSERT_WITH
+
+
+def test_a2_3_insert_overwrite_table_partition_reorder():
+    text = ("INSERT OVERWRITE TABLE db.t PARTITION (ds) "
+            "WITH x AS (SELECT 1 AS k) SELECT k FROM x")
+    node = statement_to_ir(text)
+    assert node["kind"] == "insert"
+    spark_out = get_emitter("spark").emit_node(node)
+    assert spark_out == ("WITH x AS (SELECT 1 AS k) "
+                         "INSERT OVERWRITE TABLE db.t PARTITION (ds) "
+                         "SELECT k FROM x")
+    pg_out = get_emitter("postgres").emit_node(node)
+    assert pg_out == text
+
+
+def test_a2_3_insert_without_cte_both_dialects():
+    text = "INSERT INTO db.t SELECT * FROM db.a"
+    node = statement_to_ir(text)
+    assert get_emitter("spark").emit_node(node) == text
+    assert get_emitter("postgres").emit_node(node) == text
+
+
+# ==================== 未知语句/节点透传 ====================
+
+def test_unknown_statement_passthrough():
+    for text in ("MERGE INTO db.m USING db.s ON db.m.k = db.s.k",
+                 "ANALYZE TABLE db.t COMPUTE STATISTICS",
+                 "CREATE INDEX idx_k ON db.m (k)"):
+        node = statement_to_ir(text)
+        assert node["kind"] == "statement"
+        assert get_emitter("spark").emit_node(node) == text
+        assert get_emitter("postgres").emit_node(node) == text
+
+
+def test_unknown_node_and_raw_text_passthrough():
+    em = get_emitter("spark")
+    assert em.emit_node({"kind": "future_node", "payload": "x"}) == \
+        "{'kind': 'future_node', 'payload': 'x'}"
+    assert em.emit_node("raw sql text") == "raw sql text"
+    assert em.emit_node(42) == "42"
+
+
+# ==================== 注册表行为 ====================
+
+def test_default_emitter_is_spark():
+    assert default_emitter_name() == "spark"
+    em = get_emitter(None)
+    assert em.name == "spark"
+    assert list_emitters() == ["postgres", "spark"]
+    assert has_emitter("spark") and not has_emitter("sqlite")
+
+
+def test_supports_capability_matrix():
+    spark = get_emitter("spark")
+    pg = get_emitter("postgres")
+    assert spark.supports("insert_with_hoist") is True
+    assert spark.supports("cte_in_select") is False
+    assert pg.supports("cte_in_select") is True
+    assert pg.supports("insert_with_hoist") is False
+    assert spark.supports("anything_else") is False
+
+
+def test_register_override_conflict_unregister():
+    class DuckEmitter(SqlEmitter):
+        name = "duck"
+
+        def emit_node(self, ir):
+            return str(ir)
+
+    register_emitter("duck", DuckEmitter)
+    assert has_emitter("duck")
+    with pytest.raises(EmitterExistsError):
+        register_emitter("duck", DuckEmitter)
+    register_emitter("duck", DuckEmitter, override=True)
+    assert get_emitter("duck").name == "duck"
+    # 默认发射器不受影响
+    assert default_emitter_name() == "spark"
+    assert unregister_emitter("duck") is True
+    assert not has_emitter("duck")
+    with pytest.raises(UnknownEmitterError):
+        unregister_emitter("duck")
+    with pytest.raises(UnknownEmitterError):
+        get_emitter("duck")
+
+
+def test_get_default_falls_back_after_unregister():
+    class TmpEmitter(SqlEmitter):
+        name = "tmp_default_probe"
+
+        def emit_node(self, ir):
+            return str(ir)
+
+    register_emitter("tmp_default_probe", TmpEmitter, default=True)
+    assert default_emitter_name() == "tmp_default_probe"
+    unregister_emitter("tmp_default_probe")
+    # 默认顺延为剩余注册之一（unregister 实现取字母序最小者，此处为 postgres）
+    assert default_emitter_name() == "postgres"
+    assert default_emitter_name() in list_emitters()
+
+
+# ==================== 与 register_dialect 并存 ====================
+
+def test_dialect_abstraction_untouched():
+    # Dialect 抽象方法不含任何 emit 相关成员（未给连接向抽象加必填方法）
+    abstracts = set(Dialect.__abstractmethods__)
+    assert not any("emit" in a for a in abstracts)
+    # 第三方鸭子类型方言注册不受影响（无需继承 Dialect）
+    class DuckDialect(object):
+        def get_type_mapper(self):
+            return None
+
+    register_dialect("duck_probe", DuckDialect)
+    assert get_dialect("duck_probe") is DuckDialect
+    # 两套注册表互不干扰
+    assert has_emitter("spark") and "duck_probe" not in list_emitters()
+
+
+def test_import_chain_pyspark_free_with_emitter():
+    code = ("import sys; import vools.sql.vsql; import vools.sql.core.emitter; "
+            "assert 'pyspark' not in sys.modules, 'pyspark leaked'; print('ok')")
+    out = subprocess.check_output([sys.executable, "-c", code], cwd=REPO_ROOT)
+    assert b"ok" in out
+
+
+# ==================== py3.6 兼容守卫 ====================
+
+def _assert_py36_safe_source(src, label):
+    tree = ast.parse(src, label)
+    for node in ast.walk(tree):
+        assert not isinstance(node, ast.JoinedStr), \
+            label + ": f-string not allowed (py3.6)"
+        assert not isinstance(node, ast.NamedExpr), \
+            label + ": walrus not allowed (py3.6)"
+
+
+def test_py36_safe_sources():
+    targets = [
+        os.path.join(REPO_ROOT, "vools", "sql", "core", "emitter.py"),
+        os.path.join(REPO_ROOT, "vools", "sql", "vsql", "emitter.py"),
+        os.path.join(REPO_ROOT, "vools", "sql", "vsql", "__init__.py"),
+    ]
+    for path in targets:
+        with open(path, "r", encoding="utf-8") as f:
+            _assert_py36_safe_source(f.read(), os.path.basename(path))

@@ -25,6 +25,10 @@ from .parser import (
     VarDef, Segment, LoopNode, Job,
     compile_text, compile_file, main,
 )
+from .emitter import (
+    VsqlSqlEmitter, SparkEmitter, PostgresEmitter,
+    statement_to_ir, select_node, statement_node,
+)
 
 __all__ = [
     # 异常族
@@ -38,4 +42,7 @@ __all__ = [
     "Runtime", "default_runtime", "CTX",
     "strip_sql_noise", "deps_of", "split_statements", "split_cte_select",
     "guard_readonly",
+    # 发射器（IR -> 方言 SQL；与 Dialect 抽象并存）
+    "VsqlSqlEmitter", "SparkEmitter", "PostgresEmitter",
+    "statement_to_ir", "select_node", "statement_node",
 ]

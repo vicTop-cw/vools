@@ -1,0 +1,144 @@
+# -*- coding: utf-8 -*-
+"""vools.sql.vsql.emitter — IR 节点 -> 目标方言 SQL（首批 spark / postgres）。
+
+2026-11-24 W2（计划 §3-W2 方言接入设计）：基于 vools.sql.core.emitter 的
+独立 SqlEmitter 抽象，把 vsql IR 节点发射成目标方言 SQL；与连接向的
+`Dialect` 抽象并存，互不影响。
+
+IR 节点（dict）约定：
+    {"kind": "select",    "text": <select 语句文本>}
+    {"kind": "insert",    "prefix": <insert 头，如 'INSERT INTO t'>,
+                           "cte": <'WITH ...' 或 None>,
+                           "select": <select 语句文本>,
+                           "text": <原文>}
+    {"kind": "statement", "text": <任意语句文本>}   # 未知语句，原样透传
+
+A2.3 INSERT + WITH 位置重排：
+    输入  INSERT INTO t WITH x AS (...) SELECT ...
+    - spark  emitter -> WITH x AS (...) INSERT INTO t SELECT ...
+      （Spark 2.4.3 只允许 WITH 在最前；与真源 vsql_runtime.run_statement
+        的重排形态一致）
+    - postgres emitter -> INSERT INTO t WITH x AS (...) SELECT ...
+      （PostgreSQL 允许 WITH 直接挂在 INSERT 的 SELECT 侧，原文即合法形态）
+
+未知语句原样透传（不做方言改写）。
+"""
+import re
+
+from vools.sql.core.emitter import (
+    SqlEmitter, register_emitter, get_emitter,
+)
+from .runtime import _INSERT_HDR, _skip_lead, split_cte_select
+
+__all__ = [
+    "VsqlSqlEmitter", "SparkEmitter", "PostgresEmitter",
+    "statement_to_ir", "select_node", "statement_node",
+]
+
+_WITH_HEAD = re.compile(r"^with\b", re.I)
+_SELECT_HEAD = re.compile(r"^select\b", re.I)
+
+
+# ---------------- IR 节点构造 ----------------
+
+def select_node(text):
+    return {"kind": "select", "text": text}
+
+
+def statement_node(text):
+    return {"kind": "statement", "text": text}
+
+
+def statement_to_ir(text):
+    """原始 SQL 语句文本 -> IR 节点。
+
+    识别 insert [into|overwrite] [table] T [partition(...)] [WITH ...] SELECT ...
+    （复用 runtime 的 _INSERT_HDR / split_cte_select，同一套解析口径）；
+    其余一律 statement 透传节点。
+    """
+    head = _skip_lead(text or "")
+    m = _INSERT_HDR.match(head)
+    if not m:
+        return statement_node(head or (text or ""))
+    rest = head[m.end():].strip()
+    prefix = m.group(0).strip()
+    if rest and _WITH_HEAD.match(rest):
+        cte, sel = split_cte_select(rest)
+        if sel:
+            return {"kind": "insert", "prefix": prefix,
+                    "cte": cte.strip(), "select": sel.strip(),
+                    "text": head}
+        return statement_node(head)
+    if rest and _SELECT_HEAD.match(rest):
+        return {"kind": "insert", "prefix": prefix,
+                "cte": None, "select": rest, "text": head}
+    return statement_node(head)
+
+
+# ---------------- 发射器 ----------------
+
+class VsqlSqlEmitter(SqlEmitter):
+    """vsql 通用发射器基类：select / 未知语句透传，insert 由子类定制。"""
+
+    name = "vsql"
+
+    def emit_node(self, ir):
+        if isinstance(ir, str):
+            return ir                          # 文本透传
+        if not isinstance(ir, dict):
+            return str(ir)                     # 未知形态透传
+        kind = ir.get("kind")
+        if kind == "insert":
+            return self._emit_insert(ir)
+        # select / statement / 未识别节点：一律原样透传
+        return ir["text"] if "text" in ir else str(ir)
+
+    def _emit_insert(self, ir):
+        prefix = (ir.get("prefix") or "").strip()
+        cte = (ir.get("cte") or "").strip()
+        sel = (ir.get("select") or "").strip()
+        if not sel:
+            return ir.get("text") or (prefix + " " + cte).strip()
+        return self._insert_order(prefix, cte, sel)
+
+    def _insert_order(self, prefix, cte, sel):
+        """默认顺序：与输入一致（prefix + cte + select）；子类按方言重排。"""
+        if cte:
+            return "%s %s %s" % (prefix, cte, sel)
+        return "%s %s" % (prefix, sel)
+
+
+class SparkEmitter(VsqlSqlEmitter):
+    """Spark 方言发射器（默认）。
+
+    insert + with：Spark 2.4.3 只允许 WITH 在最前面，
+    重排为 WITH ... INSERT ... SELECT ...（与真源 run_statement 重排形态一致）。
+    """
+
+    name = "spark"
+
+    def supports(self, feature):
+        return feature in ("insert_with_hoist", "cte_hoist")
+
+    def _insert_order(self, prefix, cte, sel):
+        if cte:
+            return "%s %s %s" % (cte, prefix, sel)
+        return "%s %s" % (prefix, sel)
+
+
+class PostgresEmitter(VsqlSqlEmitter):
+    """PostgreSQL 方言发射器。
+
+    insert + with：PG 允许 WITH 直接挂在 INSERT 的 SELECT 侧，
+    维持 INSERT INTO t WITH ... SELECT ... 的合法形态（原文不改写）。
+    """
+
+    name = "postgres"
+
+    def supports(self, feature):
+        return feature in ("cte_in_select",)
+
+
+# 首批注册：spark 为默认（幂等，重复 import 不炸）
+register_emitter("spark", SparkEmitter, default=True, override=True)
+register_emitter("postgres", PostgresEmitter, override=True)
