@@ -20,9 +20,16 @@
         `from pyspark.sql import SparkSession`，本版按 W2 约束移除，
         改抛 RunRejected 明确报错）
     - 所有外部能力都可通过 Runtime 构造参数替换（便于本地单测）
+
+G5 回灌契约（emitter 幂等透传）：
+    emit 后的 SQL 不得回灌 run_statement 重排，除非它以 WITH 开头——
+    以 WITH 开头的语句视为已规整的幂等形态，run_statement 直接透传给 vDF。
+    详见 emitter.py 模块 docstring 与 plan_schema.md。
 """
 import os
 import re
+
+from .errors import VsqlError
 
 __all__ = [
     "Runtime", "default_runtime", "CTX",
@@ -164,7 +171,12 @@ def deps_of(sql):
 
 
 def _mask_escapes(text):
-    """把 $$X / $${X} / $$ 掩成占位符，返回 (masked, store)；格式化后原样还原。"""
+    """把 $$X / $${X} / $$ 和 {{ / }} 掩成占位符，返回 (masked, store)；格式化后原样还原。
+
+    - `$${X}` -> 字面量 `${X}`；`$$X` -> 字面量 `$X`；`$$` -> 一个字面 `$`
+    - `{{` -> 字面 `{`；`}}` -> 字面 `}`
+    这样最终 SQL 里只剩两种花括号：被替换掉的变量，和显式写 {{ }} 保留的字面量。
+    """
     store = {}
 
     def mask(m):
@@ -175,6 +187,8 @@ def _mask_escapes(text):
     # $$ 后跟 ${X} / $X 时整体视为字面量；单独 $$ 视为一个字面 $
     masked = re.sub(r"\$\$(\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)", mask, text)
     masked = masked.replace("$$", "\x00DOLLAR\x00")
+    # {{ }} 保留字面花括号（与 str.format 一致），必须在 $ 处理之后
+    masked = masked.replace("{{", "\x00LBR\x00").replace("}}", "\x00RBR\x00")
     return masked, store
 
 
@@ -330,7 +344,8 @@ class Runtime(object):
     def __init__(self, vdf=None, vpg=None, get_months=None, get_days=None,
                  get_weeks=None, get_modify_times=None, formatter=None,
                  prod_today=None, run_date=None, log=None, tz_offset_hours=0,
-                 extra_ns=None):
+                 extra_ns=None, check_rule_fn=None, check_inline_fn=None,
+                 spark=None):
         self._vdf = vdf
         self._vpg = vpg
         self._get_months = get_months
@@ -343,6 +358,10 @@ class Runtime(object):
         self.run_date = run_date or ""
         self.log = log or (lambda msg: None)
         self._extra_ns = dict(extra_ns or {})    # 工作流注入的 Python API / 参数
+        # G1/G2：外部能力注入点（末尾追加，保持既有位置参数兼容）
+        self._check_rule_fn = check_rule_fn
+        self._check_inline_fn = check_inline_fn
+        self._spark = spark
 
     # ---------- 执行 ----------
 
@@ -371,6 +390,11 @@ class Runtime(object):
         head = _skip_lead(sql or "")
         if not head:
             return None
+
+        # G5 幂等透传：以 WITH 开头的语句视为已规整形态（多来自 emitter emit
+        # 后回灌），直接交给 vDF，不再走下面的 insert/create 重排。
+        if head.lower().startswith("with"):
+            return self.run_sql(head)
 
         m = _INSERT_HDR.match(head)
         if m and head[m.end():].lstrip().lower().startswith("with"):
@@ -406,13 +430,22 @@ class Runtime(object):
                 raise RunRejected("create table ... with 需要 DataFrame.create_only"
                                   "（df_ext._df_create_only）")
             info = co(target, part_cols=pcols, drop_if_exists=False)
+            # G2 取值顺序：df.sparkSession → 注入的 spark → vools.vicspark（无 pyspark 硬 import）
             spark = getattr(df, "sparkSession", None)
             if spark is None:
-                # W2 约束：本模块显式不 import pyspark（真源此处有懒加载兜底，
-                # 已移除，改抛明确错——见模块 docstring「与真源唯一偏差」）。
+                spark = self._spark
+            if spark is None:
+                try:
+                    from vools import vicspark
+                    spark = getattr(vicspark, "spark", None) or \
+                        getattr(vicspark, "getSpark", lambda: None)()
+                except Exception:
+                    spark = None
+            if spark is None:
+                # 本模块 import 期不拉 pyspark（A2.4 成立）；执行期也无可用 spark 时抛明确错。
                 raise RunRejected(
-                    "create table ... with 需要 vDF 返回带 sparkSession 的 "
-                    "DataFrame（本模块不 import pyspark）")
+                    "create table ... with 需要 df.sparkSession 或注入 "
+                    "Runtime(spark=...) 或 vools.vicspark（本模块不 import pyspark）")
             old = None
             try:
                 old = spark.conf.get("spark.sql.sources.partitionOverwriteMode")
@@ -435,17 +468,37 @@ class Runtime(object):
 
     # ---------- 关键表到达检查（vic_tb_part_daily + 规则） ----------
 
+    def _load_tb_meta(self):
+        """G1：按 vools.pyk.tb_meta → tb_meta 顺序找 tb_meta；均失败抛明确 VsqlError。"""
+        try:
+            from vools.pyk import tb_meta
+            return tb_meta
+        except ImportError:
+            pass
+        try:
+            import tb_meta
+            return tb_meta
+        except ImportError:
+            raise VsqlError(
+                "@check 规则判定需要 tb_meta：请安装 vools-pyk，或注入 "
+                "Runtime(check_rule_fn=..., check_inline_fn=...)")
+
     def check_rule(self, rule_key, run_date=None):
         """@check rule=xxx：按规则表判定（predict 优先于 op/threshold）。
 
-        依赖 tb_meta（W4 回灌 vools.pyk 后可用）；缺失时调用方会包成 VsqlError。
+        G1：优先用注入的 check_rule_fn；否则按 vools.pyk.tb_meta → tb_meta
+        顺序加载，均失败抛明确 VsqlError（不再被笼统包成 check 执行异常）。
         """
-        import tb_meta
+        if self._check_rule_fn is not None:
+            return self._check_rule_fn(rule_key, run_date or self.run_date)
+        tb_meta = self._load_tb_meta()
         return tb_meta.check(rule_key, run_date or self.run_date)
 
     def check_inline(self, opts, run_date=None):
         """@check tb=db.tb ...：临时规则，不落规则表。依赖 tb_meta 同上。"""
-        import tb_meta
+        if self._check_inline_fn is not None:
+            return self._check_inline_fn(opts, run_date or self.run_date)
+        tb_meta = self._load_tb_meta()
         db, tb = tb_meta.split_tb(opts.get("tb") or "")
         rule = {"rule_key": "inline:%s.%s" % (db, tb),
                 "db_name": db, "tb_name": tb,
@@ -623,6 +676,7 @@ class Runtime(object):
         t = re.sub(r"\$([A-Za-z_]\w*)", r"{\1}", t)
         out = self.formatter(t, ctx)
         out = out.replace("\x00DOLLAR\x00", "$")
+        out = out.replace("\x00LBR\x00", "{").replace("\x00RBR\x00", "}")
         for k, v in store.items():
             out = out.replace(k, v)
         return out

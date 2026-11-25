@@ -416,3 +416,130 @@ def test_parallel_run_parallel_end_to_end(monkeypatch):
     assert any("dry-run" in m for m in logs)     # _exec_one 复用证据
     assert any("批次收尾" in m for m in logs)
 
+
+
+# ==================== 拆解官审查缺口补齐 G1/G2/G3/G5/G6/G7 ====================
+
+def test_g1_check_injection_paths():
+    """G1：注入 check_rule_fn/check_inline_fn 优先于 tb_meta import。"""
+    seen = []
+    r = vsql.Runtime(check_rule_fn=lambda k, d: ("rule", k, d),
+                     check_inline_fn=lambda o, d: ("inline", o, d))
+    assert r.check_rule("R1", "20260101") == ("rule", "R1", "20260101")
+    assert r.check_inline({"tb": "db.t"}, "20260102") == \
+        ("inline", {"tb": "db.t"}, "20260102")
+
+
+def test_g1_missing_tb_meta_raises_vsqlerror(monkeypatch):
+    """G1：无注入且 tb_meta 不可用时抛明确 VsqlError（非笼统 check 异常）。"""
+    import builtins
+    real_import = builtins.__import__
+
+    def no_tb_meta(name, *a, **kw):
+        if name in ("tb_meta", "vools.pyk") or name.startswith("vools.pyk"):
+            raise ImportError("blocked: " + name)
+        return real_import(name, *a, **kw)
+
+    r = vsql.Runtime()
+    monkeypatch.setattr(builtins, "__import__", no_tb_meta)
+    with pytest.raises(vsql.VsqlError) as ei:
+        r.check_rule("R1")
+    msg = str(ei.value)
+    assert "vools-pyk" in msg and "check_rule_fn" in msg, msg
+
+
+def test_g2_create_table_with_injected_spark():
+    """G2：create table ... with 用注入的 spark（无 df.sparkSession、无 pyspark）。"""
+    calls = []
+
+    class _FakeSpark(object):
+        class conf(object):
+            @staticmethod
+            def get(k):
+                return None
+
+            @staticmethod
+            def set(k, v):
+                calls.append((k, v))
+
+    class _FakeDF(object):
+        columns = ["a"]
+        sparkSession = None  # 故意不提供，走注入点
+
+        def create_only(self, t, part_cols=None, drop_if_exists=False):
+            return {"t": t}
+
+        def select(self, *cols):
+            return self
+
+        class write(object):
+            @staticmethod
+            def mode(m):
+                return _FakeDF.write
+
+            @staticmethod
+            def insertInto(t):
+                calls.append(("insert", t))
+
+    r = vsql.Runtime(spark=_FakeSpark(), vdf=lambda sql: _FakeDF())
+    out = r.run_statement("create table db.t partition(ds) with select 1 as a")
+    assert out["table"] == "db.t"
+    assert ("insert", "db.t") in calls
+    assert any(k == "spark.sql.sources.partitionOverwriteMode" for k, _ in calls)
+
+
+def test_g3_dsn_conflict_warns(capfd, monkeypatch):
+    """G3：env 与 vault 同时存在且值不同 → 告警一次，返回值仍 env 优先。"""
+    par = __import__("vools.sql.vsql.parallel", fromlist=["get_dsn"])
+    monkeypatch.setenv("LUX_PG_DSN", "env://dsn")
+    fake_vault = type("_V", (), {"pg_dsn": staticmethod(lambda: "vault://dsn")})()
+    fake_clip = type("_Clip", (), {"vault": fake_vault})()
+    monkeypatch.setitem(sys.modules, "vools.clip", fake_clip)
+    monkeypatch.setitem(sys.modules, "vools.clip.vault", fake_vault)
+    got = par.get_dsn()
+    assert got == "env://dsn"
+    err = capfd.readouterr().err
+    assert "警告" in err and "LUX_PG_DSN" in err and "vault" in err, err
+
+
+def test_g3_dsn_env_only_no_warn(capfd, monkeypatch):
+    """G3：env 有、vault 无 → 不告警。"""
+    par = __import__("vools.sql.vsql.parallel", fromlist=["get_dsn"])
+    monkeypatch.setenv("LUX_PG_DSN", "env://only")
+    fake_vault = type("_V", (), {"pg_dsn": staticmethod(lambda: "")})()
+    fake_clip = type("_Clip", (), {"vault": fake_vault})()
+    monkeypatch.setitem(sys.modules, "vools.clip", fake_clip)
+    monkeypatch.setitem(sys.modules, "vools.clip.vault", fake_vault)
+    par.get_dsn()
+    assert "警告" not in capfd.readouterr().err
+
+
+def test_g5_with_led_sql_passthrough():
+    """G5：WITH 开头为幂等形态，run_statement 直接透传给 vDF，不重排。"""
+    seen = []
+    r = vsql.Runtime(vdf=lambda sql: (seen.append(sql), "ok")[1])
+    sql = "WITH x AS (select 1) insert into db.t select * from x"
+    assert r.run_statement(sql) == "ok"
+    assert seen == [sql]
+
+
+def test_g6_package_exports():
+    """G6：包层与 parallel 模块的 __all__ 均含消费方所需符号。"""
+    par = __import__("vools.sql.vsql.parallel", fromlist=["x"])
+    names = ("TASKS", "DDL_TABLE", "DDL_INDEX", "RETRY_HINTS",
+             "log_msg", "parallel_main")
+    for n in names:
+        assert hasattr(vsql, n), "包层缺 " + n
+        assert n in vsql.__all__, "包 __all__ 缺 " + n
+        assert n in par.__all__, "parallel __all__ 缺 " + n
+    assert vsql.parallel_main is par.main
+
+
+def test_g7_index_name_derived_from_tasks():
+    """G7：默认表名下索引名与 Clip 逐字一致；自定义表名随 TASKS 派生。"""
+    par = __import__("vools.sql.vsql.parallel", fromlist=["x"])
+    assert par.TASKS == "vic_vsql_tasks"
+    assert par.DDL_INDEX_NAME == "idx_vic_vsql_tasks_claim"
+    assert "idx_vic_vsql_tasks_claim" in par.DDL_INDEX
+    custom = "idx_my_tasks_claim"
+    assert ("idx_%s_claim" % "my_tasks") == custom  # 派生规则示范

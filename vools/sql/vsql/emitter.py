@@ -22,6 +22,12 @@ A2.3 INSERT + WITH 位置重排：
       （PostgreSQL 允许 WITH 直接挂在 INSERT 的 SELECT 侧，原文即合法形态）
 
 未知语句原样透传（不做方言改写）。
+
+G5 回灌契约（写死，双侧共同遵守）：
+    emit 后的 SQL **不得**回灌 `runtime.Runtime.run_statement` 再做 insert/create
+    重排——那会把已发射的 WITH ... INSERT ... 二次拆解导致方言漂移。唯一例外：
+    以 `WITH` 开头的语句视为幂等形态，run_statement 会直接透传给 vDF 不重排。
+    因此「emit 输出 → run_statement」仅在该输出以 WITH 开头时安全。
 """
 import re
 

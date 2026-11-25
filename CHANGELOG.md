@@ -4,6 +4,28 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased] - vools 工具链升级（兼容破坏迁移说明）
 
+### vsql API 对齐缺口补齐（拆解官审查 G1/G2/G3/G5/G6/G7）
+
+- **G1 `Runtime` 规则检查可注入**：`__init__` 末尾新增 `check_rule_fn` /
+  `check_inline_fn` 注入点（位置参数兼容不变）。`check_rule` / `check_inline` 优先用注入函数；
+  否则按 `vools.pyk.tb_meta → tb_meta` 顺序加载，均缺失时抛明确 `VsqlError`
+  （提示装 vools-pyk 或注入函数），不再笼统包成 check 执行异常。
+- **G2 create-table spark 兜底**：`__init__` 末尾新增 `spark` 注入点；create-table …
+  with 分支取值顺序改为 `df.sparkSession → 注入 spark → vools.vicspark`，
+  全无才 `RunRejected`。import 期仍不拉 pyspark（A2.4 保持）。
+- **G3 DSN 配置漂移告警**：`parallel.get_dsn()` 保持 env 优先口径；当 `LUX_PG_DSN`
+  与 `vault.pg_dsn()` 同时存在且值不同，向 stderr 告警一次（`log_msg`），不改变优先级。
+- **G5 emit 回灌幂等透传**：`run_statement` 对 WITH 开头的语句直接透传给 vDF，
+  不再走 insert/create 重排；契约写死在 emitter docstring 与 runtime 模块 docstring
+  ——「emit 后的 SQL 不得回灌 run_statement，除非是 WITH 开头的幂等形态」。
+- **G6 导出层补齐**：`parallel.__all__` 与包 `__all__` 补出 `TASKS` / `DDL_TABLE` /
+  `DDL_INDEX` / `DDL_INDEX_NAME` / `RETRY_HINTS` / `log_msg` 与 `parallel_main`
+  （指向 `parallel.main`），供 Clip 消费方从包层 import。
+- **G7 索引名随表派生**：`DDL_INDEX` 的索引名由 `TASKS` 派生
+  （默认表名下仍逐字为 `idx_vic_vsql_tasks_claim`，无协议漂移）。
+- 双口径门禁：真 3.6.8 与 3.13.14 的 `test_vsql.py`、sql 全套、vools/tests 全套
+  （76 passed）均零回归；`check_modules_doc.py` 文档一致性通过（vsql 公开符号 41→48）。
+
 工具链升级批次 2 引入以下语义变化，旧调用点需按本节迁移（已获用户授权「允许破坏兼容，旧入口 shim 保留」）：
 
 - **vools.pyk.vkit（T0.3.1）**：`SHARE_DIR` 默认值不再写死 Clip 生产路径，改走

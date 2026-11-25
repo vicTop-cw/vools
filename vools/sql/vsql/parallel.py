@@ -39,8 +39,10 @@ from .parser import compile_file
 from .runtime import default_runtime
 
 __all__ = [
-    "TASKS", "RETRY_HINTS", "is_retryable", "get_dsn", "auto_engine_id",
-    "TaskQueue", "run_parallel", "main",
+    # G6：供 Clip 消费方从包层 import 的常量/工具，与包 __init__ 对齐
+    "TASKS", "DDL_TABLE", "DDL_INDEX", "DDL_INDEX_NAME", "RETRY_HINTS",
+    "log_msg", "is_retryable", "get_dsn", "auto_engine_id",
+    "TaskQueue", "run_parallel", "main", "parallel_main",
 ]
 
 # psycopg2 可选导入：缺失时只在建 TaskQueue 报错，不影响 import 本模块。
@@ -74,8 +76,12 @@ DDL_TABLE = (
     "  unique (run_key, item_no)\n"
     ")"
 )
+# G7：索引名随 TASKS 派生；默认表名下必须与 Clip 逐字一致
+# （TASKS="vic_vsql_tasks" → "idx_vic_vsql_tasks_claim"）。用 _safe 名避免超长/非法字符。
+_index_base = re.sub(r"[^A-Za-z0-9_]", "_", TASKS)
+DDL_INDEX_NAME = ("idx_%s_claim" % _index_base)[:63]
 DDL_INDEX = (
-    "create index if not exists idx_vic_vsql_tasks_claim on " + TASKS +
+    "create index if not exists " + DDL_INDEX_NAME + " on " + TASKS +
     " (run_key, state, id)"
 )
 
@@ -107,18 +113,20 @@ def get_dsn():
     """连接串解析：LUX_PG_DSN > 可选 vools.clip.vault.pg_dsn()。
 
     Clip 真源硬依赖 vault；本模块不硬依赖——vault 缺失或未配时静默回退 env。
+    G3：env 优先的既定口径不变；但当 env 与 vault 同时存在且值不同时，
+    用 log_msg 向 stderr 告警一次（提示配置漂移），不改变返回值优先级。
     """
     dsn = os.environ.get("LUX_PG_DSN", "")
-    if dsn:
-        return dsn
+    vault_dsn = ""
     try:
         from vools.clip import vault
-        d = vault.pg_dsn()
-        if d:
-            return d
+        vault_dsn = vault.pg_dsn() or ""
     except Exception:
         pass
-    return ""
+    if dsn and vault_dsn and dsn != vault_dsn:
+        log_msg("警告: LUX_PG_DSN 与 vault.pg_dsn() 同时存在且值不同；"
+                "按既定优先级采用 LUX_PG_DSN(env)，请核对配置漂移")
+    return dsn or vault_dsn
 
 
 def auto_engine_id():
@@ -283,6 +291,34 @@ class TaskQueue(object):
             return rows
         finally:
             cur.close()
+
+    def export_csv(self, run_key, path):
+        """导出批次监控 CSV：summary（state,count）+ failures 全量明细。
+
+        替代现场「PG 直查」；path 覆盖写、utf-8-sig（带 BOM，Excel 可直接打开）。
+        返回导出的失败行数。
+        """
+        import csv
+        cur = self.conn.cursor()
+        try:
+            cur.execute("select state, count(*) from " + self.tasks
+                        + " where run_key=%s group by 1 order by 1", (run_key,))
+            summary_rows = cur.fetchall()
+            cur.execute("select item_no, item_name, left(coalesce(last_error,''), 500) from "
+                        + self.tasks + " where run_key=%s and state='FAILED' "
+                        "order by item_no", (run_key,))
+            fail_rows = cur.fetchall()
+            self.conn.commit()
+        finally:
+            cur.close()
+        with open(path, "w", newline="", encoding="utf-8-sig") as f:
+            w = csv.writer(f)
+            w.writerow(["section", "state", "item_no", "item_name", "detail"])
+            for state, cnt in summary_rows:
+                w.writerow(["summary", state, "", "", str(cnt)])
+            for item_no, name, err in fail_rows:
+                w.writerow(["failure", "FAILED", item_no, name, err])
+        return len(fail_rows)
 
     def reset(self, run_key, failed_only=False):
         cur = self.conn.cursor()
@@ -500,6 +536,10 @@ def main(argv=None):
     except VsqlError as e:
         sys.stderr.write("ERROR: %s\n" % e)
         return 2
+
+
+# G6：包层别名，供 Clip 消费方 from vools.sql.vsql import parallel_main
+parallel_main = main
 
 
 if __name__ == "__main__":

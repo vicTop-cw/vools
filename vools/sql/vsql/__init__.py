@@ -34,7 +34,9 @@ from .plan import (
 )
 # 并行执行器：psycopg2 可选导入（本模块 import 不依赖 psycopg2，见 parallel.py）
 from .parallel import (
+    TASKS, DDL_TABLE, DDL_INDEX, DDL_INDEX_NAME, RETRY_HINTS, log_msg,
     is_retryable, get_dsn, auto_engine_id, TaskQueue, run_parallel,
+    main as parallel_main,
 )
 
 __all__ = [
@@ -56,5 +58,8 @@ __all__ = [
     "SCHEMA_VERSION", "PlanError", "job_to_plan", "plan_to_job",
     "dump_plan", "load_plan",
     # @loop 并行执行器（PG 任务表 + 多 engine 抢任务）
-    "is_retryable", "get_dsn", "auto_engine_id", "TaskQueue", "run_parallel",
+    # G6：补导出常量/工具与 parallel_main 别名，供 Clip 消费方从包层 import
+    "TASKS", "DDL_TABLE", "DDL_INDEX", "DDL_INDEX_NAME", "RETRY_HINTS",
+    "log_msg", "is_retryable", "get_dsn", "auto_engine_id",
+    "TaskQueue", "run_parallel", "parallel_main",
 ]
