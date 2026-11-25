@@ -378,6 +378,7 @@ def test_module_registration_from_import():
 
 
 def test_no_third_party_or_py37_syntax_in_sources():
+    named_expr = getattr(ast, "NamedExpr", None)   # py3.6 无 NamedExpr；walrus 在 3.6 语法层即 SyntaxError
     for module in (quinn, pyk_patch):
         path = module.__file__
         with open(path, encoding="utf-8") as f:
@@ -385,7 +386,8 @@ def test_no_third_party_or_py37_syntax_in_sources():
         tree = ast.parse(source, path)
         for node in ast.walk(tree):
             assert not isinstance(node, ast.JoinedStr)       # 禁 f-string
-            assert not isinstance(node, ast.NamedExpr)       # 禁 walrus
+            if named_expr is not None:
+                assert not isinstance(node, named_expr)       # 禁 walrus
         clip_literal = "D:/work" + "/Clip"          # 拼接避免检测规则自身误报
         assert "import quinn" not in source
         assert clip_literal not in source
