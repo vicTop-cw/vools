@@ -607,3 +607,34 @@ def test_f1_export_csv_summary_failures_and_bom(tmpdir, monkeypatch):
     assert ["summary", "FAILED", "", "", "2"] in rows
     assert ["failure", "FAILED", "3", "item3", "boom\nline2"] in rows
     assert rows[-1] == ["failure", "FAILED", "7", "item7", "meh"]
+
+
+# ==================== 阶段F-2：花括号转义归属认领（等价补自第四路 G4） ====================
+
+def test_f2_double_braces_literal_dollar_replaced():
+    """F-2（等价自第四路 TestG4）：{{X}} 保留字面花括号，${X} 做变量替换。"""
+    rt = vsql.Runtime()
+    out = rt.render("select '{{run_date}}' as a, '${run_date}' as b;",
+                    {"run_date": "20260102"})
+    assert out == "select '{run_date}' as a, '20260102' as b;"
+
+
+def test_f2_dollar_escapes_still_work():
+    """F-2：{{ }} 与既有 $$ 转义共存。"""
+    rt = vsql.Runtime()
+    out = rt.render("$$X ${X} $$ {{Y}}", {"X": "1", "Y": "2"})
+    assert out == "$X 1 $ {Y}"
+
+
+def test_f2_end_to_end_emit_sql_three_forms():
+    """F-2：端到端 emit_sql 三形态共存（{{ }} / ${X} / $${X}）。"""
+    tpl = ("--@var {\n"
+           "run_date <- '20260102';\n"
+           "}\n"
+           "select '{{run_date}}' as a, '${run_date}' as b, "
+           "'$${run_date}' as c;\n")
+    job = vsql.compile_text(tpl)
+    sql = job.emit_sql(_rt())
+    assert "'{run_date}'" in sql       # {{ }} -> 字面 { }（无 $）
+    assert "'20260102'" in sql         # ${run_date} 被替换
+    assert "'${run_date}'" in sql      # $${X} -> 字面 ${X}
