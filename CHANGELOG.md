@@ -26,6 +26,26 @@ All notable changes to this project will be documented in this file.
 - 双口径门禁：真 3.6.8 与 3.13.14 的 `test_vsql.py`、sql 全套、vools/tests 全套
   （76 passed）均零回归；`check_modules_doc.py` 文档一致性通过（vsql 公开符号 41→48）。
 
+### `06b9eaa` 归属认领登记（clip-api-dispatch 阶段 F，T0.6.1/6.2/6.3）
+
+- **背景**：commit `06b9eaa`（补齐拆解官审查 API 缺口）因 git 按文件暂存，同文件并入了
+  第四路 `vsql-api-sync-backfill` 计划的两处未提交实现：`parallel.py:295` 的
+  `TaskQueue.export_csv`（summary/failures 导出）与 `runtime.py` 的 `_mask_escapes`
+  花括号转义（`{{ }}` → `\x00LBR\x00`/`\x00RBR\x00` 掩码 + 还原链）。
+- **裁决口径（方案 A·就地认领）**：两处实现**保留在主干、产品代码零改动**，本阶段仅补
+  测试护体并登记归属，不改产品代码、不碰第四路未提交工作树。
+- **T0.6.1（export_csv 护体）**：`vools/tests/sql/test_vsql.py` 补入
+  `test_f1_export_csv_summary_failures_and_bom`（等价自第四路 `TestG7ExportCsv`），
+  覆盖 summary(state,count)+failures 明细+utf-8-sig BOM+返回失败行数；fake DB-API 无 psycopg2。
+- **T0.6.2（花括号转义护体）**：补入 3 例（等价自第四路 `TestG4`），验证 `{{X}}` 保留字面
+  花括号、`${X}` 变量替换、与 `$$` 转义共存、端到端 emit_sql 三形态；`runtime.py` 产品代码零改动。
+- **门禁**：`.venv36`（3.6.8）清 env 跑 `test_vsql.py`，T0.6.1 后 27 passed、T0.6.2 后
+  30 passed，原 26 例零回归；py3.6 语法守卫通过。
+- **归属**：两处实现的原始设计/实现归第四路 `vsql-api-sync-backfill` 计划；本阶段仅认领
+  「已入主干代码 + 补测试护体」，不主张实现 authorship。第四路工作树
+  （`parser.py` 87 行未提交修改、`backfill.py`、两份 backfill 文档、第四路测试文件）收口复核
+  mtime/size/sha256 与基线一致，未改动。
+
 工具链升级批次 2 引入以下语义变化，旧调用点需按本节迁移（已获用户授权「允许破坏兼容，旧入口 shim 保留」）：
 
 - **vools.pyk.vkit（T0.3.1）**：`SHARE_DIR` 默认值不再写死 Clip 生产路径，改走
