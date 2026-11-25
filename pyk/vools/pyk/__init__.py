@@ -63,6 +63,7 @@ import importlib
 _SUBMODULES = (
     "core", "df", "text", "tb", "compare", "postgre", "cond", "patch",
     "configs", "look_upon", "tools", "quinn",
+    "json_udfs", "tb_meta", "vkit",
 )
 
 
