@@ -14,7 +14,7 @@ import os
 import sys
 
 _REPO_ROOT = os.path.dirname(os.path.abspath(__file__))
-_NAMESPACE_SUBPACKAGES = ('rx', 'bridges', 'xl', 'pyk', 'dll32', 'actus')
+_NAMESPACE_SUBPACKAGES = ('rx', 'bridges', 'xl', 'pyk', 'dll32', 'actus', 'rhop')
 
 for _sub in _NAMESPACE_SUBPACKAGES:
     _dir = os.path.join(_REPO_ROOT, _sub)
