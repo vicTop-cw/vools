@@ -40,6 +40,9 @@ except ImportError:                      # pragma: no cover - 无 psycopg2 的�
 TASK_TABLE_P2 = os.environ.get("LUX_TASK_TABLE_P2", "vic_p2_tasks")
 TASK_TABLE_P3 = os.environ.get("LUX_TASK_TABLE_P3", "vic_p3_tasks")
 PG_DSN = os.environ.get("LUX_PG_DSN", "")
+# 真源 look_upon_x.py 配置区的 PG_KWARGS：分字段连接参数（默认空）。
+# default_backend 仅在其非空时优先使用（与真源一致），公开部署默认走 env/config。
+PG_KWARGS = {}
 
 ACTIVE_STATES = "('PENDING','LOCKED','RUNNING','RETRY_PENDING')"
 _SAFE_TABLE = re.compile(r"^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)?$")
@@ -236,12 +239,14 @@ class JdbcBackend(object):
 
 
 def default_backend(connection_factory=None):
-    """构造默认 PgBackend：LUX_PG_DSN > PostgreSQLConnection 的 env/config 解析。
+    """构造默认 PgBackend：PG_KWARGS/PG_DSN 配置区 > LUX_PG_DSN > PostgreSQLConnection env/config。
 
     不再依赖 Clip 侧 vault.py；连接参数由 PostgreSQLConnection 从 PG_* env /
-    vools.config 读取。
+    vools.config 读取。``PG_KWARGS`` 非空时优先（真源 look_upon_x.default_backend 口径）。
     """
-    return PgBackend(PG_DSN or None, connection_factory=connection_factory)
+    if PG_DSN or PG_KWARGS:
+        return PgBackend(PG_DSN or None, connection_factory=connection_factory, **PG_KWARGS)
+    return PgBackend(None, connection_factory=connection_factory)
 
 
 class TaskFunctionError(Exception):

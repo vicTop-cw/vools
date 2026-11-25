@@ -91,6 +91,10 @@ spark = [
     "pandas>=0.24",
     "numpy>=1.16",
 ]
+# vools.rhop.task.dag_tools 的工作流依赖图谱（build_graph/layer_map/render_*）
+# 需要 networkx 做图算法；函数内惰性导入，不装不影响 rhop 其余功能。
+# py3.6 上限是 2.5.x（2.6 起要求 3.7+），故 pin <3。
+dag = ["networkx>=2.5,<3"]
 docs = [
     "mkdocs>=1.6",
     "mkdocs-material>=9.0",
