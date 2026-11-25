@@ -543,3 +543,67 @@ def test_g7_index_name_derived_from_tasks():
     assert "idx_vic_vsql_tasks_claim" in par.DDL_INDEX
     custom = "idx_my_tasks_claim"
     assert ("idx_%s_claim" % "my_tasks") == custom  # 派生规则示范
+
+
+# ==================== 阶段F-1：export_csv 归属认领（等价补自第四路 G7） ====================
+
+class _ExportCsvCursor(object):
+    """最小 DB-API cursor：export_csv 的 summary/failures 两条查询喂结果，不连真 PG。"""
+
+    def __init__(self, store):
+        self._store = store
+        self._rows = []
+
+    def execute(self, sql, params=None):
+        s = sql.strip().lower()
+        if "group by 1" in s:
+            self._rows = self._store["summary"]
+        elif "state='failed'" in s:
+            self._rows = self._store["failures"]
+        else:
+            self._rows = []
+
+    def fetchall(self):
+        return list(self._rows)
+
+    def close(self):
+        pass
+
+
+class _ExportCsvConn(object):
+    def __init__(self):
+        self.store = {
+            "summary": [("COMPLETED", 8), ("FAILED", 2)],
+            "failures": [(3, "item3", "boom\nline2"), (7, "item7", "meh")],
+        }
+        self.commits = 0
+
+    def cursor(self):
+        return _ExportCsvCursor(self.store)
+
+    def commit(self):
+        self.commits += 1
+
+
+def test_f1_export_csv_summary_failures_and_bom(tmpdir, monkeypatch):
+    """F-1（等价自第四路 TestG7ExportCsv）：summary+failures 明细、utf-8-sig BOM、返回失败行数。"""
+    import csv as _csv
+    par = __import__("vools.sql.vsql.parallel", fromlist=["TaskQueue"])
+    fake = _ExportCsvConn()
+    monkeypatch.setattr(
+        par, "_psycopg2",
+        type("_PG", (), {"connect": staticmethod(lambda d: fake)})())
+    q = par.TaskQueue(dsn="virtual")
+    out = os.path.join(str(tmpdir), "mon.csv")
+    n = q.export_csv("k0" * 12, out)
+    assert n == 2
+    # utf-8-sig BOM：文件头三字节 EF BB BF
+    with open(out, "rb") as fh:
+        assert fh.read(3) == b"\xef\xbb\xbf"
+    with open(out, "r", encoding="utf-8-sig", newline="") as fh:
+        rows = list(_csv.reader(fh))
+    assert rows[0] == ["section", "state", "item_no", "item_name", "detail"]
+    assert ["summary", "COMPLETED", "", "", "8"] in rows
+    assert ["summary", "FAILED", "", "", "2"] in rows
+    assert ["failure", "FAILED", "3", "item3", "boom\nline2"] in rows
+    assert rows[-1] == ["failure", "FAILED", "7", "item7", "meh"]
