@@ -104,6 +104,37 @@ All notable changes to this project will be documented in this file.
   `run_parallel` 端到端）；py3.6 守卫扩展到 `plan.py`/`parallel.py`。
   真 3.6.8 与 3.13.14 各 18 passed；sql 全套 39 passed；全仓 68 passed，零回归。
 
+### Clip API 分发阶段 D（rhop 核对补差，T0.4.1/4.2/4.3）
+
+真源（只读对照）`D:/work/Clip/Jump/common/{tasks_ready,tasks_reaper,look_upon_x,tasks_dag,runclip,deploykit,sftp_*}.py`。
+
+- **新增 `vools.rhop.task.ready_rules`**（T0.4.1）：工作流批次编排纯规则层——
+  `ACTIVE` / `RETRYABLE_HINTS` 常量、`is_retryable` / `last_line` / `split_list` /
+  `skip_reason` / `shift_date` / `is_month_end` / `yesterday_str` / `weekday_of` /
+  `today_str`、状态推进 `tick`（纯 DB-API）、告警组装 `alert_blocked`、头节点
+  `Ready`（`main` 不搬）；`default_dsn` 走 `LUX_PG_DSN` > vault > configs 惰性回退。
+  psycopg2 全程惰性导入，import 模块不崩。
+- **新增 `vools.rhop.task.dag_tools`**（T0.4.2）：工作流依赖图谱工具——
+  `mark` / `edge_label` / `resolve_run_id` / `build_graph`（tpl|runner 双数据源）/
+  `layer_map` / `why_text` / `render_ascii` / `render_mermaid` / `render_dot` /
+  `render_json` / `write_share`；networkx 全部函数内惰性导入；`run` / `main` 不搬。
+  `pyproject.toml` 新增 `dag = ["networkx>=2.5,<3"]` optional extra。
+- **`vools.db.look_upon` 差异收口**（T0.4.2）：补真源配置区 `PG_KWARGS` 符号与
+  `default_backend` 分支（默认空，零行为变化）；逐符号 `inspect.signature` 比对
+  `LookUponX` / `PgBackend` / `JdbcBackend` 全公开方法通过（落点仅追加尾部可选参数）。
+- **复用面核对**（T0.4.3）：`runclip.clip_get/clip_set` → `rhop.clipboard.read_clipboard/
+  write_clipboard` 已覆盖（CLI 运行面不搬）；`deploykit` 文件同步面 →
+  `rhop.sync_folder.sync_folder_once` 已覆盖（.task 任务生成面归 clip 格式层，不造第二份）；
+  `sftp_push/pull` → `rhop.transport.online.SftpChannel`（put/get/available/close）
+  已覆盖（rhop-A.json 配置驱动脚本属运行面不搬）。
+- **INTENTIONAL_DIFFS 登记**：`default_dsn` 优先级（steward 指定 LUX_PG_DSN 优先，
+  真源为 vault 优先）与 `alert_blocked` 发送段（`vools.pyk.pack.mail_bytes` 存在才调用，
+  回退落盘临时 JSON，不复刻 compress_pack 写表），见 `ready_rules.INTENTIONAL_DIFFS`。
+- **测试**：`rhop/tests/` 新增 `test_ready_rules.py`（36）、`test_dag_tools.py`（26）、
+  `test_look_upon_x_diffs.py`（6）、`test_reuse_surface.py`（8）共 76 例全绿
+  （`.venv36` py3.6.8，fake conn / fake Ready / fake factory，无真 PG）；
+  `vools/tests/sql/` 51 例并行执行器零回归（该目录零修改）。
+
 ## [0.7.9] - 2026-10-13
 
 发出去的三个包：`vools 0.7.9`、`vools-bridges 0.7.9`、`vools-actus 0.7.9`。
