@@ -22,6 +22,7 @@ pyk - vools 的 PySpark / PostgreSQL 集成子包（**独立分发包**）
     vools.pyk.postgre    - PostgreSQL 辅助 (vicPostgreSupport)
     vools.pyk.look_upon  - LookUpon 任务调度（PostgreSQL 队列，DAG / 跨表依赖 / 重试）
     vools.pyk.tools      - vicTools 聚合类
+    vools.pyk.quinn      - quinn API 零依赖复刻（A/B/C 函数式；D 组见 patch）
 
 延迟加载说明：
 - 为避免 ``import vools`` 时强制拉起 pyspark（生产环境可能未装/很慢），
@@ -50,6 +51,7 @@ __all__ = [
     "configs",
     "look_upon",
     "tools",
+    "quinn",
 ]
 
 __version__ = "0.9.0"
@@ -60,7 +62,7 @@ import importlib
 
 _SUBMODULES = (
     "core", "df", "text", "tb", "compare", "postgre", "cond", "patch",
-    "configs", "look_upon", "tools",
+    "configs", "look_upon", "tools", "quinn",
 )
 
 
