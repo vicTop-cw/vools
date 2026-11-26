@@ -12,10 +12,12 @@
   保持并注释；无 ``from vools import *`` 式隐式依赖）。
 - toCsv：经查 pyk.df 无重叠实现（无 toCsv/to_csv），保留 df_toCsv 与
   DataFrame monkey-patch（无 pyspark 时 try/except 静默跳过）。
-- ds/ds_add/ds_range/ds_last：经查 vools.datetime 无等价闭区间 yyyyMMdd
-  助手（get_date_range 需单一 parse_fmt，弹性不足），且
-  vools/datetime/utils.py 含 f-string 非 py3.6 可导入——保留纯 stdlib
-  实现，不包装。
+- ds/ds_add：core 无等价助手，保留纯 stdlib 实现，不包装。
+- ds_range/ds_last：区间计算改调 core 的 ``vools.datetime.get_date_range``
+  （函数内惰性导入；实测 vools.datetime 在 py3.6 可正常 import，早期「含
+  f-string 不可 py3.6 导入」的判断已过时并修正）。因 get_date_range 对
+  start>end 会自动升序返回非空，ds_range 保留守卫以维持原闭区间语义
+  （start>end 返回空列表）；vools.datetime 不可用时回退纯 stdlib 实现。
 
 用法（.task 的 SQL_CONTENT 内）::
 
@@ -294,11 +296,20 @@ def ds_add(base, n):
 def ds_range(start, end):
     """闭区间日期列表，start/end 任意形态，返回 ['yyyyMMdd']。
 
-    注：vools.datetime 无等价实现（get_date_range 需单一 parse_fmt 且该模块
-    含 f-string 非 py3.6 可导入），故保留纯 stdlib 实现（计划 W3「有则包装」
-    的否决分支，查证依据见模块 docstring）。
+    区间计算改调 core 的 vools.datetime.get_date_range（已有实现，不重复造），
+    函数内惰性导入；vools.datetime 不可用时回退纯 stdlib 实现。
+    守卫：get_date_range 对 start>end 会自动升序返回非空，这里保持原闭区间
+    语义（start>end 返回空列表）。
     """
     a, b = _as_ds(start), _as_ds(end)
+    if a > b:
+        return []
+    try:
+        from vools.datetime import get_date_range
+        return get_date_range(start=a, end=b, freq="D",
+                              fmt="%Y%m%d", parse_fmt="%Y%m%d")
+    except Exception:
+        pass
     da = datetime.datetime.strptime(a, "%Y%m%d")
     db = datetime.datetime.strptime(b, "%Y%m%d")
     out = []

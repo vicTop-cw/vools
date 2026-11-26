@@ -258,13 +258,19 @@ def register_all(spark):
     return mapping
 
 
-def register_plain(spark, sc=None):
-    """普通 udf 版（executor 无 pyarrow 时）：同样复用 register_udfs。"""
+def register_plain(spark, sc=None, decos_dir=None):
+    """普通 udf 版（executor 无 pyarrow 时）：同样复用 register_udfs。
+
+    decos_dir：addPyFile 时 json_udfs.py 所在目录（缺省取本模块目录），
+    与 Clip 真源 register_plain 逐参对齐。
+    """
     from vools.spark.udf import register_udfs
+    if decos_dir is None:
+        decos_dir = os.path.dirname(os.path.abspath(__file__))
     if sc is None:
         sc = spark.sparkContext
     try:
-        sc.addPyFile(os.path.abspath(__file__))
+        sc.addPyFile(os.path.join(decos_dir, "json_udfs.py"))
     except Exception:
         pass
     return register_udfs(spark, _udf_mapping())
