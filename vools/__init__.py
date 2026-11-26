@@ -193,6 +193,7 @@ _lazy_modules = {
     # 数据处理工具
     'Seq': '.data',
     'data': '.data',
+    'vtool': '.data.vtool',   # 本地表格只读查看器（csv/tsv/xlsx/parquet）
 
     # 日期时间工具（常用）
     'vDate': '.datetime',
