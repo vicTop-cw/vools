@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased] - vools 工具链升级（兼容破坏迁移说明）
 
+### vsql insert/create 语法面补齐（2026-11-27 Clip 真源 14:18 版）
+
+- **结论**：Clip 真源**没有**字面 `or create table` 关键字；语法是两条独立语句——
+  `insert [into|overwrite] [table] T [partition(...)] [with ...] select ...`
+  与 `create table [if not exists] T partition(...) as|with ... select ...`。
+- **`as` 前缀兼容**：`create table ... partition(...) as select / as with ... select`
+  之前掉进 `run_sql` 直接透传（Spark 2.4.3 不接受），现按真源用 `^as\b` 剥离后走
+  `create_only + insertInto` 建表写入路径；`asset` 等标识符不被误剥。
+- **Spark 2.x 动态分区**：补 `hive.exec.dynamic.partition=true` 与
+  `hive.exec.dynamic.partition.mode=nonstrict` 两开关，连同
+  `spark.sql.sources.partitionOverwriteMode=dynamic` 按 `old_vals` 全量恢复
+  （真源 14:18 版新增，缺两开关会报 strict mode requires at least one static partition column）。
+- **测试**：`test_vsql.py` 补 3 例（insert into/overwrite × partition 重排 4 形态、
+  create as select 动态分区三开关与恢复、as with CTE + 无回归），36 → 39 例；
+  `.venv36` 与 3.13.14 双口径均 `39 passed`。
+
 ### clip-api-dispatch 任务树收官（2026-11-27）
 
 - FIST namespace `clip-api-dispatch` **29/29 终态通过**：根 `T0` 已归档，7 父任务 + 21 叶全部「已完成」。

@@ -4,7 +4,9 @@
 搬迁自 Clip 真源 D:/work/Clip/Jump/common/vsql_runtime.py
 （2026-11-24 W2，计划 §3-W2；只读搬迁，行为对齐）。
 2026-11-27 增量对齐真源 14:18 版：新增 _to_std_date / _day_add，
-namespace 注入 run_date_std / day_add（@var 日期边界表达式）。
+namespace 注入 run_date_std / day_add（@var 日期边界表达式）；
+create table 分支补 `as [with...] select` 兼容与 Spark 2.x 动态分区
+hive.exec.dynamic.partition(.mode) 两开关（含 old_vals 全量恢复）。
 
 职责（只有这些）：
     ctx        变量上下文（全部 str）
@@ -259,7 +261,8 @@ _WRITE_KW = re.compile(
 
 # ---------------- 自制 insert / create 语句 ----------------
 # 支持：insert [into|overwrite] [table] T [partition(...)] with ... select ...
-#       create table [if not exists] T partition(...) with ... select ...
+#       create table [if not exists] T partition(...) as|with ... select ...
+#       （create 分支兼容 as 前缀；Spark 2.x 动态分区同步 hive.exec.* 三开关）
 # Hive/Spark 的语法只允许 WITH 在最前面，这里把「前缀 + with ... select」重排成
 # 「with ... 前缀 select ...」，或对 create 走 DataFrame 建表 + 动态分区写入。
 
@@ -406,9 +409,9 @@ class Runtime(object):
               分区表配合 `set spark.sql.sources.partitionOverwriteMode=dynamic;`
               即只覆盖本次产出的分区。
 
-        2) create table [if not exists] T partition(...) with ...
+        2) create table [if not exists] T partition(...) as|with ...
            —— 用 DataFrame 的 schema 建表（DataFrame.create_only），
-              再按动态分区 overwrite 写入。
+              再按动态分区 overwrite 写入；兼容 `as` 前缀作为旧写法。
         """
         head = _skip_lead(sql or "")
         if not head:
@@ -428,7 +431,15 @@ class Runtime(object):
             return self.run_sql(cte + " " + prefix + " " + sel)
 
         mc = _CREATE_HDR.match(head)
-        if mc and head[mc.end():].lstrip().lower().startswith(("with", "select")):
+        if mc:
+            rest = head[mc.end():].lstrip()
+            # 容许 as 前缀：create ... as select / as with ... select
+            # （用 \b 边界，"asset" 等标识符不会被误剥）
+            m_as = re.match(r"^as\b", rest, re.I)
+            if m_as:
+                rest = rest[m_as.end():].lstrip()
+            if not rest.lower().startswith(("with", "select")):
+                return self.run_sql(head)
             target = mc.group(2)
             pcols = []
             for x in mc.group(3).split(","):
@@ -440,7 +451,7 @@ class Runtime(object):
                     raise RunRejected("create table ... partition(...) "
                                       "暂不支持静态分区：%s" % x)
                 pcols.append(nm)
-            df = self.vdf()(head[mc.end():].strip())
+            df = self.vdf()(rest)
             co = getattr(df, "create_only", None)
             if co is None:
                 try:
@@ -469,20 +480,28 @@ class Runtime(object):
                 raise RunRejected(
                     "create table ... with 需要 df.sparkSession 或注入 "
                     "Runtime(spark=...) 或 vools.vicspark（本模块不 import pyspark）")
-            old = None
-            try:
-                old = spark.conf.get("spark.sql.sources.partitionOverwriteMode")
-            except Exception:
-                pass
+            conf_keys = ("spark.sql.sources.partitionOverwriteMode",
+                         "hive.exec.dynamic.partition",
+                         "hive.exec.dynamic.partition.mode")
+            old_vals = {}
+            for k in conf_keys:
+                try:
+                    old_vals[k] = spark.conf.get(k)
+                except Exception:
+                    pass
             try:
                 spark.conf.set("spark.sql.sources.partitionOverwriteMode", "dynamic")
+                # Spark 2.x 里 insertInto 动态分区受 hive.exec.* 开关控制，
+                # 缺这两项会报 strict mode requires at least one static partition column
+                spark.conf.set("hive.exec.dynamic.partition", "true")
+                spark.conf.set("hive.exec.dynamic.partition.mode", "nonstrict")
                 order = [c for c in df.columns if c not in pcols]
                 order += [c for c in pcols if c in df.columns]
                 df.select(*order).write.mode("overwrite").insertInto(target)
             finally:
-                if old is not None:
+                for k, v in old_vals.items():
                     try:
-                        spark.conf.set("spark.sql.sources.partitionOverwriteMode", old)
+                        spark.conf.set(k, v)
                     except Exception:
                         pass
             return {"table": target, "part_cols": pcols, "create_only": info}

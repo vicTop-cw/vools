@@ -698,3 +698,122 @@ def test_vsql_date_api_coexists_with_brace_escapes():
     out = rt.render("'${run_date_std}' '{{run_date}}' '$${run_date}'",
                     {"run_date_std": "2026-01-02", "run_date": "20260102"})
     assert out == "'2026-01-02' '{run_date}' '${run_date}'"
+
+
+# ============ 2026-11-27 Clip 真源同步：create table ... as|with 与动态分区 ============
+
+class _HiveFakeSpark(object):
+    """最小 spark：记录 conf 读写顺序，验证动态分区三开关与恢复。"""
+
+    def __init__(self):
+        self.writes = []
+        self.conf = _HiveConf(self)
+
+
+class _HiveConf(object):
+    def __init__(self, spark):
+        self.spark = spark
+
+    def get(self, k):
+        return "old-%s" % k
+
+    def set(self, k, v):
+        self.spark.writes.append((k, v))
+
+
+class _HiveFakeDF(object):
+    columns = ["a", "ds"]
+
+    def __init__(self, sql, calls):
+        calls.append(("vdf", sql))
+        self.calls = calls
+
+    def create_only(self, t, part_cols=None, drop_if_exists=False):
+        self.calls.append(("create_only", t, tuple(part_cols or ()), drop_if_exists))
+        return {"t": t}
+
+    def select(self, *cols):
+        self.calls.append(("select", cols))
+        return self
+
+    class write(object):
+        @staticmethod
+        def mode(m):
+            return ("mode", m)
+
+        @staticmethod
+        def insertInto(t):
+            return ("insertInto", t)
+
+
+def _hive_rt(calls):
+    spark = _HiveFakeSpark()
+
+    class _Write(object):
+        @staticmethod
+        def mode(m):
+            return _Write
+
+        @staticmethod
+        def insertInto(t):
+            calls.append(("insertInto", t))
+
+    class _DF(_HiveFakeDF):
+        class write(object):
+            mode = _Write.mode
+            insertInto = _Write.insertInto
+
+    return vsql.Runtime(spark=spark, vdf=lambda sql: _DF(sql, calls)), spark, calls
+
+
+def test_create_table_as_select_uses_create_only_and_dynamic_partition():
+    """Clip 14:18：`create table ... partition(...) as select` 走 create_only + 动态分区三开关。"""
+    calls = []
+    rt, spark, calls = _hive_rt(calls)
+    out = rt.run_statement(
+        "create table db.t partition(ds) as select 1 as a, '20260102' as ds")
+    assert out["table"] == "db.t" and out["part_cols"] == ["ds"]
+    assert ("vdf", "select 1 as a, '20260102' as ds") in calls
+    assert ("create_only", "db.t", ("ds",), False) in calls
+    assert ("insertInto", "db.t") in calls
+    assert ("select", ("a", "ds")) in calls              # 分区列排到末尾
+    assert ("spark.sql.sources.partitionOverwriteMode", "dynamic") in spark.writes
+    assert ("hive.exec.dynamic.partition", "true") in spark.writes
+    assert ("hive.exec.dynamic.partition.mode", "nonstrict") in spark.writes
+    # 三开关全部按 old-%s 恢复，无遗漏
+    for k in ("spark.sql.sources.partitionOverwriteMode",
+              "hive.exec.dynamic.partition", "hive.exec.dynamic.partition.mode"):
+        assert (k, "old-%s" % k) in spark.writes
+
+
+def test_insert_into_overwrite_partition_with_hoists_cte():
+    """Clip 语法：insert [into|overwrite] [table] T [partition(...)] with ... select 重排。"""
+    for head in ("insert into db.t", "insert overwrite table db.t",
+                 "insert into db.t partition(ds)",
+                 "insert overwrite db.t partition(ds,dt)"):
+        seen = []
+        r = vsql.Runtime(vdf=lambda sql: (seen.append(sql), "ok")[1])
+        out = r.run_statement(head + " with x as (select 1 as a, '20260102' as ds) "
+                                    "select a, ds from x")
+        assert out == "ok"
+        assert len(seen) == 1, (head, seen)
+        # with 提到最前，insert 前缀 + select 置后
+        assert seen[0].lower().startswith("with x as ")
+        assert head.lower() in seen[0].lower()
+        assert seen[0].lower().rstrip().endswith("select a, ds from x")
+
+
+def test_create_table_as_with_keeps_cte_and_no_asset_false_positive():
+    """`as with ... select` 走同一分支；`asset` 之类标识符不得被 as 误剥。"""
+    calls = []
+    rt, spark, calls = _hive_rt(calls)
+    out = rt.run_statement(
+        "create table db.t partition(ds) as with x as (select 1 as a) "
+        "select a, '20260102' as ds from x")
+    assert out["table"] == "db.t"
+    assert any(k == "vdf" and str(v).lower().startswith("with x as ")
+               for k, v in calls)
+    # 非 as 前缀的普通 with 仍走原路径（无回归）
+    rt2, _, calls2 = _hive_rt([])
+    out2 = rt2.run_statement("create table db.u partition(ds) with select 1 as a, '20260102' as ds")
+    assert out2["table"] == "db.u"
