@@ -4,6 +4,35 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased] - vools 工具链升级（兼容破坏迁移说明）
 
+### vsql 序数展开 + insert or create table + 四方言（2026-11-27）
+
+- **`or create table` 字面子句（新增能力，Clip 无此语法）**：
+  `insert [into|overwrite] or create table T [partition(...)] <table-returning SQL>`
+  先跑尾部 SQL 得到 DataFrame，表不存在则按 schema 建表（`create_only` / `df_ext`
+  / Spark 原生 `saveAsTable(limit(0))` 三选一），再动态分区写入；表已存在视为幂等。
+  `insert into` → append，`insert overwrite` → overwrite。
+- **尾部表返回语句放宽**：insert/create 尾部不再限定 `with|select`，支持
+  `show partitions` / `show databases` / `describe` / `values` / `explain`
+  （表返回头 `_TABLE_RETURN_HDR`）；`create table ... show databases` 等可直接跑。
+- **`group by` / `order by` 数字序数展开（新模块 `vools/sql/vsql/ordinals.py`）**：
+  把 `group by 1` / `order by 2 desc` 展开成 SELECT 列表对应项的**表达式本体**。
+  关键裁决：`case ... end as xxx` 的别名 `xxx` **不能**代替 1 占位——展开成
+  `case ... end`，否则 Oracle 方言拒绝。`1+2` 等算术不误伤；子查询内序数不碰；
+  无法可靠解析时原样返回。
+- **四方言 emitter**：新增 `OracleEmitter` / `SqliteEmitter`；`emit_statement`
+  与所有 emitter 统一在发射前展开序数；`supports_table_show(dialect, feature)`
+  做方言能力查询（show partitions/databases 仅 Spark/Hive 声明支持，其余不硬跑）。
+- **测试**：新增 `test_vsql_ordinals_dialects.py`（12 例）+ emitter 四方言断言（3 例），
+  sql 全套 39 → 75 例；`.venv36` 与 3.13.14 双口径均 `75 passed`。
+- **四方言真实连库**（`vools/tests/sql/realtime_dialect_check.py`）：
+  PostgreSQL 18.1 PASS（密码 123456 实连）、SQLite3 内存库 PASS、
+  Spark 2.4.3 PASS（序数展开 SQL + show databases）；
+  **Oracle SKIP**——本机无 oracledb/cx_Oracle 驱动、无 1521 监听、无安装，
+  不伪造通过；有驱动/连接后 `ORA_DSN`/`ORA_USER`/`ORA_PASSWORD` 可覆盖重跑。
+  Spark 建表落盘另需 `winutils.exe`（本机缺失），建表写入路径由 fake-DF 离线测试覆盖。
+- 运行隔离：Spark 需显式设 `PYSPARK_PYTHON` / `PYSPARK_DRIVER_PYTHON` 指向
+  `.venv36`，否则 WorkBuddy 3.13 shim 污染 worker 致 `WinError 10038`。
+
 ### vsql insert/create 语法面补齐（2026-11-27 Clip 真源 14:18 版）
 
 - **结论**：Clip 真源**没有**字面 `or create table` 关键字；语法是两条独立语句——

@@ -26,9 +26,11 @@ from .parser import (
     compile_text, compile_file, main,
 )
 from .emitter import (
-    VsqlSqlEmitter, SparkEmitter, PostgresEmitter,
-    statement_to_ir, select_node, statement_node,
+    VsqlSqlEmitter, SparkEmitter, PostgresEmitter, OracleEmitter, SqliteEmitter,
+    statement_to_ir, select_node, statement_node, emit_statement,
+    supports_table_show,
 )
+from .ordinals import expand_ordinals, split_select_items, strip_alias
 from .plan import (
     SCHEMA_VERSION, PlanError, job_to_plan, plan_to_job, dump_plan, load_plan,
 )
@@ -53,7 +55,11 @@ __all__ = [
     "guard_readonly",
     # 发射器（IR -> 方言 SQL；与 Dialect 抽象并存）
     "VsqlSqlEmitter", "SparkEmitter", "PostgresEmitter",
+    "OracleEmitter", "SqliteEmitter",
     "statement_to_ir", "select_node", "statement_node",
+    "emit_statement", "supports_table_show",
+    # 序数展开（group by / order by 数字 -> 表达式本体）
+    "expand_ordinals", "split_select_items", "strip_alias",
     # plan.json schema v1（IR 序列化 / 重装载）
     "SCHEMA_VERSION", "PlanError", "job_to_plan", "plan_to_job",
     "dump_plan", "load_plan",

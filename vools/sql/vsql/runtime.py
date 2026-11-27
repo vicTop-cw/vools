@@ -267,8 +267,34 @@ _WRITE_KW = re.compile(
 # 「with ... 前缀 select ...」，或对 create 走 DataFrame 建表 + 动态分区写入。
 
 _INSERT_HDR = re.compile(
-    r"^(insert\s+(?:into|overwrite)\s+(?:table\s+)?)([A-Za-z_][\w.]*)\s*"
-    r"(partition\s*\([^)]*\))?\s*", re.I)
+    r"^(insert\s+(?:into|overwrite)\s+)"
+    r"(?P<orcreate>or\s+create\s+table\s+)?"
+    r"(?:table\s+)?"
+    r"(?P<target>[A-Za-z_][\w.]*)\s*"
+    r"(?P<part>partition\s*\([^)]*\))?\s*", re.I)
+
+# 表返回语句头：show / describe / values / explain（Spark/Hive 方言常见）
+# 这些不能作为普通 insert 尾部直接交给 vdf，必须先跑出 DataFrame 再写入
+_TABLE_RETURN_HDR = re.compile(
+    r"^(show|describe|desc|values|explain)\b", re.I)
+
+
+def _parse_part_cols(part_text):
+    """从 `partition(ds, dt=...)` 或裸 `ds, dt` 提取分区列名；静态分区抛错。"""
+    pcols = []
+    if not part_text:
+        return pcols
+    body = re.match(r"(?is)^partition\s*\((.*)\)\s*$", part_text.strip())
+    inner = body.group(1) if body else part_text
+    for x in inner.split(","):
+        x = x.strip()
+        if not x:
+            continue
+        nm = re.split(r"\s+", x, 1)[0]
+        if "=" in nm:
+            raise RunRejected("create table ... partition(...) 暂不支持静态分区：%s" % x)
+        pcols.append(nm)
+    return pcols
 
 _CREATE_HDR = re.compile(
     r"^create\s+table\s+(if\s+not\s+exists\s+)?([A-Za-z_][\w.]*)\s*"
@@ -399,6 +425,90 @@ class Runtime(object):
     def run_sql(self, sql):
         return self.vdf()(sql)
 
+    def _write_df_to_table(self, df, target, pcols, mode="overwrite"):
+        """把 DataFrame 动态分区写入目标表；补齐 Spark 2.x 三开关并恢复。"""
+        spark = getattr(df, "sparkSession", None)
+        if spark is None:
+            spark = self._spark
+        if spark is None:
+            try:
+                from vools import vicspark
+                spark = getattr(vicspark, "spark", None) or \
+                    getattr(vicspark, "getSpark", lambda: None)()
+            except Exception:
+                spark = None
+        if spark is None:
+            raise RunRejected(
+                "写入 %s 需要 df.sparkSession 或注入 "
+                "Runtime(spark=...) 或 vools.vicspark（本模块不 import pyspark）" % target)
+        conf_keys = ("spark.sql.sources.partitionOverwriteMode",
+                     "hive.exec.dynamic.partition",
+                     "hive.exec.dynamic.partition.mode")
+        old_vals = {}
+        for k in conf_keys:
+            try:
+                old_vals[k] = spark.conf.get(k)
+            except Exception:
+                pass
+        try:
+            spark.conf.set("spark.sql.sources.partitionOverwriteMode", "dynamic")
+            spark.conf.set("hive.exec.dynamic.partition", "true")
+            spark.conf.set("hive.exec.dynamic.partition.mode", "nonstrict")
+            order = [c for c in df.columns if c not in pcols]
+            order += [c for c in pcols if c in df.columns]
+            df.select(*order).write.mode(mode).insertInto(target)
+        finally:
+            for k, v in old_vals.items():
+                try:
+                    spark.conf.set(k, v)
+                except Exception:
+                    pass
+
+    def _df_create_only(self, df, target, pcols):
+        """建表：优先 DataFrame.create_only / df_ext；否则用 Spark 原生 saveAsTable。"""
+        co = getattr(df, "create_only", None)
+        if co is None:
+            try:
+                import df_ext
+                co = lambda t, part_cols=None, drop_if_exists=False: \
+                    df_ext._df_create_only(df, t, part_cols, drop_if_exists)
+            except Exception:
+                co = None
+        try:
+            if co is not None:
+                return co(target, part_cols=pcols, drop_if_exists=False)
+            # Spark 原生兜底：saveAsTable 按分区列建表（2.4/3.5/4.1 通用）
+            spark = getattr(df, "sparkSession", None) or self._spark
+            if spark is None:
+                raise RunRejected(
+                    "create table ... 需要 DataFrame.create_only / df_ext "
+                    "或 df.sparkSession（saveAsTable 兜底）")
+            # 只写空 schema 建表，数据仍由 _write_df_to_table 的 insertInto 写入，
+            # 避免 saveAsTable + insertInto 双重写入
+            empty = df.limit(0)
+            writer = empty.write
+            if pcols:
+                writer = writer.partitionBy(*pcols)
+            writer.mode("overwrite").saveAsTable(target)
+            return {"table": target, "via": "saveAsTable"}
+        except Exception as exc:
+            # 表已存在 → 视为幂等成功，继续写入（or create table 语义）
+            if re.search(r"(?i)already\s+exists|表.*已存在|relation .* exists",
+                         str(exc)):
+                return None
+            raise
+
+    def _create_or_insert(self, rest, target, pcols, mode="overwrite",
+                          ensure_table=False):
+        """跑尾部返回表的 SQL 得到 df，按需建表，再动态分区写入。"""
+        from .ordinals import expand_ordinals
+        df = self.vdf()(expand_ordinals(rest))
+        info = None
+        if ensure_table:
+            info = self._df_create_only(df, target, pcols)
+        self._write_df_to_table(df, target, pcols, mode=mode)
+        return {"table": target, "part_cols": pcols, "create_only": info}
+
     def run_statement(self, sql):
         """执行一条语句（vsql 段的统一入口）。
 
@@ -423,12 +533,37 @@ class Runtime(object):
             return self.run_sql(head)
 
         m = _INSERT_HDR.match(head)
-        if m and head[m.end():].lstrip().lower().startswith("with"):
-            prefix = m.group(0).strip()
-            cte, sel = split_cte_select(head[m.end():].strip())
-            if not sel:
-                raise RunRejected("insert ... with 里找不到顶层 select")
-            return self.run_sql(cte + " " + prefix + " " + sel)
+        if m:
+            target = m.group("target")
+            pcols = _parse_part_cols(m.group("part"))
+            rest = head[m.end():].lstrip()
+            m_as = re.match(r"^as\b", rest, re.I)
+            if m_as:
+                rest = rest[m_as.end():].lstrip()
+            is_overwrite = bool(re.match(r"^insert\s+overwrite\b", head, re.I))
+            mode = "overwrite" if is_overwrite else "append"
+
+            # or create table：表不存在先建表，再写入；尾部接任意返回表的 SQL
+            if m.group("orcreate"):
+                return self._create_or_insert(rest, target, pcols,
+                                              mode=mode, ensure_table=True)
+
+            # 表返回语句（show partitions / show databases / describe / values）直接跑 df 写入
+            if _TABLE_RETURN_HDR.match(rest):
+                return self._create_or_insert(rest, target, pcols,
+                                              mode=mode, ensure_table=False)
+
+            # with ... select：重排成 with 前缀 + select（Spark 方言惯例）
+            if rest.lower().startswith("with"):
+                prefix = m.group(0).strip()
+                cte, sel = split_cte_select(rest)
+                if not sel:
+                    raise RunRejected("insert ... with 里找不到顶层 select")
+                return self.run_sql(cte + " " + prefix + " " + sel)
+
+            # 普通 select：直接交给 vDF（Spark 原生 insert into ... select 合法）
+            if rest.lower().startswith("select"):
+                return self.run_sql(head)
 
         mc = _CREATE_HDR.match(head)
         if mc:
@@ -438,73 +573,13 @@ class Runtime(object):
             m_as = re.match(r"^as\b", rest, re.I)
             if m_as:
                 rest = rest[m_as.end():].lstrip()
-            if not rest.lower().startswith(("with", "select")):
+            if not (rest.lower().startswith(("with", "select")) or
+                    _TABLE_RETURN_HDR.match(rest)):
                 return self.run_sql(head)
             target = mc.group(2)
-            pcols = []
-            for x in mc.group(3).split(","):
-                x = x.strip()
-                if not x:
-                    continue
-                nm = re.split(r"\s+", x, 1)[0]
-                if "=" in nm:
-                    raise RunRejected("create table ... partition(...) "
-                                      "暂不支持静态分区：%s" % x)
-                pcols.append(nm)
-            df = self.vdf()(rest)
-            co = getattr(df, "create_only", None)
-            if co is None:
-                try:
-                    import df_ext
-                    co = lambda t, part_cols=None, drop_if_exists=False: \
-                        df_ext._df_create_only(df, t, part_cols, drop_if_exists)
-                except Exception:
-                    co = None
-            if co is None:
-                raise RunRejected("create table ... with 需要 DataFrame.create_only"
-                                  "（df_ext._df_create_only）")
-            info = co(target, part_cols=pcols, drop_if_exists=False)
-            # G2 取值顺序：df.sparkSession → 注入的 spark → vools.vicspark（无 pyspark 硬 import）
-            spark = getattr(df, "sparkSession", None)
-            if spark is None:
-                spark = self._spark
-            if spark is None:
-                try:
-                    from vools import vicspark
-                    spark = getattr(vicspark, "spark", None) or \
-                        getattr(vicspark, "getSpark", lambda: None)()
-                except Exception:
-                    spark = None
-            if spark is None:
-                # 本模块 import 期不拉 pyspark（A2.4 成立）；执行期也无可用 spark 时抛明确错。
-                raise RunRejected(
-                    "create table ... with 需要 df.sparkSession 或注入 "
-                    "Runtime(spark=...) 或 vools.vicspark（本模块不 import pyspark）")
-            conf_keys = ("spark.sql.sources.partitionOverwriteMode",
-                         "hive.exec.dynamic.partition",
-                         "hive.exec.dynamic.partition.mode")
-            old_vals = {}
-            for k in conf_keys:
-                try:
-                    old_vals[k] = spark.conf.get(k)
-                except Exception:
-                    pass
-            try:
-                spark.conf.set("spark.sql.sources.partitionOverwriteMode", "dynamic")
-                # Spark 2.x 里 insertInto 动态分区受 hive.exec.* 开关控制，
-                # 缺这两项会报 strict mode requires at least one static partition column
-                spark.conf.set("hive.exec.dynamic.partition", "true")
-                spark.conf.set("hive.exec.dynamic.partition.mode", "nonstrict")
-                order = [c for c in df.columns if c not in pcols]
-                order += [c for c in pcols if c in df.columns]
-                df.select(*order).write.mode("overwrite").insertInto(target)
-            finally:
-                for k, v in old_vals.items():
-                    try:
-                        spark.conf.set(k, v)
-                    except Exception:
-                        pass
-            return {"table": target, "part_cols": pcols, "create_only": info}
+            pcols = _parse_part_cols(mc.group(3))
+            return self._create_or_insert(rest, target, pcols,
+                                          mode="overwrite", ensure_table=True)
 
         return self.run_sql(head)
 

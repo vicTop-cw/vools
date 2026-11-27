@@ -35,10 +35,13 @@ from vools.sql.core.emitter import (
     SqlEmitter, register_emitter, get_emitter,
 )
 from .runtime import _INSERT_HDR, _skip_lead, split_cte_select
+from .ordinals import expand_ordinals
 
 __all__ = [
     "VsqlSqlEmitter", "SparkEmitter", "PostgresEmitter",
+    "OracleEmitter", "SqliteEmitter",
     "statement_to_ir", "select_node", "statement_node",
+    "emit_statement",
 ]
 
 _WITH_HEAD = re.compile(r"^with\b", re.I)
@@ -90,14 +93,18 @@ class VsqlSqlEmitter(SqlEmitter):
 
     def emit_node(self, ir):
         if isinstance(ir, str):
-            return ir                          # 文本透传
+            return self._emit_text(ir)         # 文本：展开序数后透传
         if not isinstance(ir, dict):
             return str(ir)                     # 未知形态透传
         kind = ir.get("kind")
         if kind == "insert":
             return self._emit_insert(ir)
-        # select / statement / 未识别节点：一律原样透传
-        return ir["text"] if "text" in ir else str(ir)
+        # select / statement / 未识别节点：展开序数后原样透传
+        return self._emit_text(ir["text"]) if "text" in ir else str(ir)
+
+    def _emit_text(self, text):
+        """所有方言共用：group by / order by 数字序数展开成表达式本体。"""
+        return expand_ordinals(text) if text else text
 
     def _emit_insert(self, ir):
         prefix = (ir.get("prefix") or "").strip()
@@ -124,7 +131,9 @@ class SparkEmitter(VsqlSqlEmitter):
     name = "spark"
 
     def supports(self, feature):
-        return feature in ("insert_with_hoist", "cte_hoist")
+        return feature in ("insert_with_hoist", "cte_hoist",
+                           "show_partitions", "show_databases",
+                           "ordinal_as_expression")
 
     def _insert_order(self, prefix, cte, sel):
         if cte:
@@ -142,9 +151,57 @@ class PostgresEmitter(VsqlSqlEmitter):
     name = "postgres"
 
     def supports(self, feature):
-        return feature in ("cte_in_select",)
+        return feature in ("cte_in_select", "ordinal_as_expression")
+
+
+class OracleEmitter(VsqlSqlEmitter):
+    """Oracle 方言发射器：无 WITH 提升；序数由基类展开成表达式本体。
+
+    Oracle 不允许 GROUP BY 用 SELECT 别名，基类展开表达式本体正是其所需；
+    SHOW PARTITIONS / SHOW DATABASES 不是 Oracle SQL，不声明该能力。
+    """
+
+    name = "oracle"
+
+    def supports(self, feature):
+        return feature in ("ordinal_as_expression",)
+
+
+class SqliteEmitter(VsqlSqlEmitter):
+    """SQLite 方言发射器：序数展开同基类（SQLite 原生支持序数，展开亦合法）。"""
+
+    name = "sqlite"
+
+    def supports(self, feature):
+        return feature in ("ordinal_as_expression",)
+
+
+# 四方言表返回语句能力声明（show partitions / show databases 仅 Spark/Hive）
+_TABLE_SHOW_FEATURES = {
+    "spark": ("show_partitions", "show_databases", "insert_with_hoist",
+              "cte_hoist", "ordinal_as_expression"),
+    "postgres": ("ordinal_as_expression",),
+    "oracle": ("ordinal_as_expression",),
+    "sqlite": ("ordinal_as_expression",),
+}
+
+
+def supports_table_show(dialect, feature):
+    """方言是否支持某个表返回语句（show_partitions / show_databases）。
+
+    '看方言' 的落点：调用方发射前查询，不支持时不发射或改写。
+    """
+    return feature in _TABLE_SHOW_FEATURES.get(str(dialect).lower(), ())
+
+
+def emit_statement(text_or_ir, dialect=None):
+    """便捷入口：按方言发射语句（含序数展开），未知方言走默认发射器。"""
+    emitter = get_emitter(dialect) if dialect else get_emitter()
+    return emitter.emit_node(text_or_ir)
 
 
 # 首批注册：spark 为默认（幂等，重复 import 不炸）
 register_emitter("spark", SparkEmitter, default=True, override=True)
 register_emitter("postgres", PostgresEmitter, override=True)
+register_emitter("oracle", OracleEmitter, override=True)
+register_emitter("sqlite", SqliteEmitter, override=True)

@@ -97,8 +97,9 @@ def test_default_emitter_is_spark():
     assert default_emitter_name() == "spark"
     em = get_emitter(None)
     assert em.name == "spark"
-    assert list_emitters() == ["postgres", "spark"]
-    assert has_emitter("spark") and not has_emitter("sqlite")
+    # 四方言注册：spark / postgres / oracle / sqlite（2026-11-27 补齐）
+    assert list_emitters() == ["oracle", "postgres", "spark", "sqlite"]
+    assert all(has_emitter(d) for d in ("spark", "postgres", "oracle", "sqlite"))
 
 
 def test_supports_capability_matrix():
@@ -144,8 +145,8 @@ def test_get_default_falls_back_after_unregister():
     register_emitter("tmp_default_probe", TmpEmitter, default=True)
     assert default_emitter_name() == "tmp_default_probe"
     unregister_emitter("tmp_default_probe")
-    # 默认顺延为剩余注册之一（unregister 实现取字母序最小者，此处为 postgres）
-    assert default_emitter_name() == "postgres"
+    # 默认顺延为剩余注册中字母序最小者（当前为 oracle）
+    assert default_emitter_name() == sorted(list_emitters())[0]
     assert default_emitter_name() in list_emitters()
 
 
@@ -200,3 +201,32 @@ def test_py36_safe_sources():
     for path in targets:
         with open(path, "r", encoding="utf-8") as f:
             _assert_py36_safe_source(f.read(), os.path.basename(path))
+
+
+# ==================== 四方言 emitter + 序数展开 + show 能力 ====================
+
+def test_emit_statement_all_four_dialects_expand_ordinals():
+    """四方言 emit 同一 SQL：group by 数字统一展开成表达式本体。"""
+    from vools.sql import vsql
+    sql = ("select case when a > 0 then 1 else 0 end as flag, b "
+           "from t group by 1 order by 2 desc")
+    for d in ("spark", "postgres", "oracle", "sqlite"):
+        out = vsql.emit_statement(sql, d)
+        assert "group by case when a > 0 then 1 else 0 end" in out, (d, out)
+        assert "group by flag" not in out, (d, out)
+
+
+def test_show_capability_is_dialect_aware():
+    from vools.sql import vsql
+    assert vsql.supports_table_show("spark", "show_partitions")
+    assert vsql.supports_table_show("spark", "show_databases")
+    assert not vsql.supports_table_show("postgres", "show_partitions")
+    assert not vsql.supports_table_show("oracle", "show_databases")
+    assert not vsql.supports_table_show("sqlite", "show_partitions")
+    assert not vsql.supports_table_show("mysql", "show_partitions")  # 未知方言
+
+
+def test_emitter_registry_has_four_dialects():
+    from vools.sql.core.emitter import list_emitters
+    for name in ("spark", "postgres", "oracle", "sqlite"):
+        assert name in list_emitters()
