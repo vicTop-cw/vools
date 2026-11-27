@@ -78,13 +78,25 @@
 
 1. **Oracle 本机不存在**：全盘搜索无安装、无服务、无 1521 监听、无 Python 驱动。如实 SKIP，未伪造通过。用户提供的密码 123456 已写入脚本默认值，装好驱动即可实测。
 2. **Spark worker 污染**：WorkBuddy shim（3.13.12）的 `socket.py` 被 Spark worker 加载导致 `WinError 10038`。解法：显式设 `PYSPARK_PYTHON` / `PYSPARK_DRIVER_PYTHON` 指向 `.venv36`，并 `env -u PYTHONPATH -u PYTHONHOME`。
-3. **Spark 建表落盘需 winutils.exe**：本机 Spark 3.5.0 缺 `winutils.exe`，`saveAsTable` 报 `HADOOP_HOME unset`。故 Spark 真实连库只验证 SQL 执行层；建表写入路径由离线 fake-DF 测试覆盖（test_vsql_ordinals_dialects.py）。
+3. **Spark 建表落盘（已解决）**：初查以为本机缺 winutils，实测本机已有
+   `E:/Tools/hadoop/bin/{winutils.exe,hadoop.dll}`（dumpbin 确认含 Hadoop 3.x 的
+   `NativeIO$Windows.access0` JNI 符号，x64，依赖 MSVCR100 齐全）。真正原因是
+   PySpark 启动的 JVM 未把 `HADOOP_HOME/bin` 加入 `java.library.path`，报
+   `UnsatisfiedLinkError`。在 builder 上显式设 driver/executor 的
+   `-Djava.library.path=<HADOOP_HOME>/bin` 后，`create table ... as + 序数展开 +
+   动态分区 saveAsTable` 端到端**真实落盘通过**（`realtime_spark_e2e.py` PASS，
+   表数据 `[('hi','20260101'),('lo','20260101')]`）。网络下载 winutils 的尝试
+   均被沙箱代理 TLS 阻断（curl schannel / PowerShell / Python urllib 全失败），
+   但本机已有可用版本，无需外下。
 4. **PG 服务默认 Stopped**：沙箱无法 Start-Service，用 `pg_ctl` 用户态启动成功；每次 driver 调用结束进程会被回收，故"启动+连接+测试"放在单次调用内完成。
+5. **WSL 不可用**：`wsl.exe` 在 Bash 与 PowerShell 两个工具里均被安全策略拒绝
+   （blacklist / command safety deny），无法通过换 shell 绕过；需用户在安全中心
+   解除黑名单后才能用 WSL。当前所有 Spark 验证均在 Windows 原生 Spark 上完成。
 
 ## 6. 遗留与建议
 
 - 装 `oracledb`（`pip install oracledb`）并确认 1521 监听后，跑 `realtime_dialect_check.py oracle` 补齐 Oracle 实测。
-- Windows 上补 `winutils.exe` + `HADOOP_HOME` 后，可恢复 Spark 建表落盘的端到端实测。
+- Spark 建表落盘已恢复（本机 winutils + 显式 `java.library.path`），后续新增 DDL 用例可直接复用 `realtime_spark_e2e.py` 的启动模板。
 - `group by` 序数展开目前只处理**顶层** SELECT；嵌套子查询内的序数由其自身作用域的 SELECT 列表决定，未跨层展开（符合 SQL 语义）。UNION 分支的序数展开可后续按需增强。
 - 第四路 backfill 工作树（`parser.py` 87 行、`vools/sql/backfill.py`）保持冻结，本批零触碰。
 

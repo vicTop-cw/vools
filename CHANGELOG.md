@@ -29,7 +29,10 @@ All notable changes to this project will be documented in this file.
   Spark 2.4.3 PASS（序数展开 SQL + show databases）；
   **Oracle SKIP**——本机无 oracledb/cx_Oracle 驱动、无 1521 监听、无安装，
   不伪造通过；有驱动/连接后 `ORA_DSN`/`ORA_USER`/`ORA_PASSWORD` 可覆盖重跑。
-  Spark 建表落盘另需 `winutils.exe`（本机缺失），建表写入路径由 fake-DF 离线测试覆盖。
+  Spark 建表落盘：本机已有 `E:/Tools/hadoop/bin/{winutils.exe,hadoop.dll}`，
+  需显式设 `-Djava.library.path=<HADOOP_HOME>/bin`（driver/executor），否则报
+  `UnsatisfiedLinkError: NativeIO$Windows.access0`；补齐后 `create table ... as +
+  序数展开 + saveAsTable` 端到端真实落盘通过（`realtime_spark_e2e.py` PASS）。
 - 运行隔离：Spark 需显式设 `PYSPARK_PYTHON` / `PYSPARK_DRIVER_PYTHON` 指向
   `.venv36`，否则 WorkBuddy 3.13 shim 污染 worker 致 `WinError 10038`。
 
