@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased] - vools 工具链升级（兼容破坏迁移说明）
 
+### vsql 真源增量对齐（2026-11-27 Clip 14:18 版）
+
+- **`@var` 日期边界 API**：按 Clip 真源 `D:/work/Clip/Jump/common/vsql_runtime.py`
+  （mtime 2026-11-27 14:18）同步 `_to_std_date` / `_day_add` 两个内部函数，
+  `Runtime.namespace()` 新增注入 `run_date_std`（`run_date` 的 `yyyy-MM-dd` 形态）
+  与 `day_add(dt, n, fmt=None)`（同格式日期加减，供 `@var` 里算边界，免去 SQL 内
+  `cast(date_add(to_date(...)))`）。非 `yyyyMMdd` 输入原样返回，None/空串不抛异常。
+- **对齐口径**：仅新增，签名与真源逐字一致；`_extra_ns` 与 `ctx` 覆盖顺序不变
+  （仍可覆写内置注入）。未改 Clip 真源。
+- **测试**：`vools/tests/sql/test_vsql.py` 补 6 例（namespace 注入、双格式加减、
+  负数与 fmt、非八位透传、`@var` 端到端、花括号转义共存），30 → 36 例。
+- **门禁**：`.venv36`（3.6.8 + pyspark 2.4.3）清 env `36 passed`；3.13.14
+  default env `36 passed`；两环境零回归。
+
 ### vsql API 对齐缺口补齐（拆解官审查 G1/G2/G3/G5/G6/G7）
 
 - **G1 `Runtime` 规则检查可注入**：`__init__` 末尾新增 `check_rule_fn` /

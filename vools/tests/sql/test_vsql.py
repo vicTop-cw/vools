@@ -638,3 +638,63 @@ def test_f2_end_to_end_emit_sql_three_forms():
     assert "'{run_date}'" in sql       # {{ }} -> 字面 { }（无 $）
     assert "'20260102'" in sql         # ${run_date} 被替换
     assert "'${run_date}'" in sql      # $${X} -> 字面 ${X}
+
+
+# ============ 2026-11-27 Clip 真源增量同步：@var 日期边界 API ============
+
+def test_vsql_date_ns_injection_matches_clip():
+    """真源 14:18 对齐：namespace 注入 run_date_std / day_add。"""
+    rt = _rt("20260102")
+    ns = rt.namespace({})
+    assert ns["run_date"] == "20260102"
+    assert ns["run_date_std"] == "2026-01-02"
+    assert callable(ns["day_add"])
+
+
+def test_vsql_day_add_both_formats_and_negative():
+    """day_add：yyyyMMdd / yyyy-MM-dd 同格式返回，支持负数与 fmt。"""
+    rt = _rt("20260102")
+    assert rt.eval_expr("day_add('20260102', 1)", {}) == "20260103"
+    assert rt.eval_expr("day_add('2026-01-02', 1)", {}) == "2026-01-03"
+    assert rt.eval_expr("day_add('20260102', -1)", {}) == "20260101"
+    assert rt.eval_expr("day_add('20260102', 1, '%Y/%m/%d')", {}) == "2026/01/03"
+
+
+def test_vsql_run_date_std_via_eval_expr():
+    """run_date_std 与 day_add(run_date, n) 在 @var 表达式里可用。"""
+    rt = _rt("20260102")
+    assert rt.eval_expr("run_date_std", {}) == "2026-01-02"
+    assert rt.eval_expr("day_add(run_date, 2)", {}) == "20260104"
+
+
+def test_vsql_to_std_date_passthrough_non_eight_digits():
+    """_to_std_date：非 yyyyMMdd 输入原样返回（None / 空 / 已带横杠 / 非数字）。"""
+    runtime_mod = sys.modules.get("vools.sql.vsql.runtime") or __import__(
+        "vools.sql.vsql.runtime", fromlist=["_to_std_date"])
+    f = runtime_mod._to_std_date
+    assert f(None) == ""
+    assert f("") == ""
+    assert f("2026-01-02") == "2026-01-02"
+    assert f("abc") == "abc"
+    assert f("2026012") == "2026012"
+
+
+def test_vsql_date_api_end_to_end_in_var_block():
+    """端到端：@var 里用 day_add(run_date, 1) / run_date_std 定义变量并落 SQL。"""
+    tpl = ("--@var {\n"
+           "NEXT <- day_add(run_date, 1) ;\n"
+           "STD <- run_date_std ;\n"
+           "}\n"
+           "select '${NEXT}' as next, '${STD}' as std ;\n")
+    job = vsql.compile_text(tpl)
+    sql = job.emit_sql(_rt("20260102"))
+    assert "'20260103'" in sql
+    assert "'2026-01-02'" in sql
+
+
+def test_vsql_date_api_coexists_with_brace_escapes():
+    """新增日期 API 与 {{ }} / ${} / $$ 转义共存不回归。"""
+    rt = _rt("20260102")
+    out = rt.render("'${run_date_std}' '{{run_date}}' '$${run_date}'",
+                    {"run_date_std": "2026-01-02", "run_date": "20260102"})
+    assert out == "'2026-01-02' '{run_date}' '${run_date}'"

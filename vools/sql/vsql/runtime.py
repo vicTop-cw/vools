@@ -3,6 +3,8 @@
 
 搬迁自 Clip 真源 D:/work/Clip/Jump/common/vsql_runtime.py
 （2026-11-24 W2，计划 §3-W2；只读搬迁，行为对齐）。
+2026-11-27 增量对齐真源 14:18 版：新增 _to_std_date / _day_add，
+namespace 注入 run_date_std / day_add（@var 日期边界表达式）。
 
 职责（只有这些）：
     ctx        变量上下文（全部 str）
@@ -338,6 +340,27 @@ def guard_readonly(sql, tag="@run"):
     return s
 
 
+def _to_std_date(dt):
+    """yyyyMMdd -> yyyy-MM-dd；其它格式原样返回。"""
+    s = str(dt or "").strip()
+    if len(s) == 8 and s.isdigit():
+        return "%s-%s-%s" % (s[:4], s[4:6], s[6:8])
+    return s
+
+
+def _day_add(dt, n=0, fmt=None):
+    """日期加减天数，返回与入参同格式的字符串（yyyyMMdd 或 yyyy-MM-dd）。
+
+    @var 里算日期边界用，避免在 SQL 里写 cast(date_add(to_date(...))):
+        NEXT_DAY <- day_add(run_date, 1) ;
+    """
+    import datetime
+    s = str(dt or "").strip()
+    f = "%Y-%m-%d" if "-" in s else "%Y%m%d"
+    d = datetime.datetime.strptime(s[:10], f).date() + datetime.timedelta(days=int(n or 0))
+    return d.strftime(fmt or f)
+
+
 class Runtime(object):
     """把 vsql 需要的外部能力收在一处，全部可注入以便单测。"""
 
@@ -626,6 +649,8 @@ class Runtime(object):
         """@var 表达式可用的命名空间（内置白名单 + 注入 API + 已定义变量）。"""
         ns = {
             "run_date": self.run_date,
+            "run_date_std": _to_std_date(self.run_date),
+            "day_add": _day_add,
             "get_months": self._get_months,
             "get_days": self._get_days,
             "get_weeks": self._get_weeks,
