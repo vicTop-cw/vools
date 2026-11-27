@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased] - vools 工具链升级（兼容破坏迁移说明）
 
+### clip-api-dispatch 任务树收官（2026-11-27）
+
+- FIST namespace `clip-api-dispatch` **29/29 终态通过**：根 `T0` 已归档，7 父任务 + 21 叶全部「已完成」。
+- 7 个 W 级父任务实测 `omega_required=True`（交接文档记为无需复验，属状态漂移），已按任务描述原文补录 `spec_create → spec_review → result_verify → verify` 四步链，29/29 回执 OK，判据未放宽。
+- 根 `T0` 因父任务验收自动上卷「待验收」，`execute`/`submit` 被状态门禁拒绝；`verify` + `archive` 通过，交付物 19930 字符（上卷汇总）。如实记录，不伪造执行步骤。
+- 终报：`fist-mbt/reports/2026-11-25-clip-api-dispatch-report.md`；第四路 `parser.py` 87 行未提交改动保持冻结；未 push（用户未授权）。
+
 ### vsql 真源增量对齐（2026-11-27 Clip 14:18 版）
 
 - **`@var` 日期边界 API**：按 Clip 真源 `D:/work/Clip/Jump/common/vsql_runtime.py`
