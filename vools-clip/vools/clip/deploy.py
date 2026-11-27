@@ -1,11 +1,15 @@
 # -*- coding: utf-8 -*-
-"""deploy —— 本地文件部署（写 + 备份 + sha256 校验，原子替换 os.replace）。
+"""deploy —— 本地文件部署（写 + 备份 + sha256 校验，原子替换 os.replace）的薄别名层。
 
+Clip 格式层退化（计划 §3.5 / T0.5.2）：sha256 转发 vools.crypto.sha256；
+目录级单向同步的等价能力在 vools.rhop.sync_folder.sync_folder_once（L186），
+本模块不复制其实现、不新增 API。put/delete/list_files 保留 Clip 侧单文件
+「覆盖前备份 + 原子替换 + 校验」语义（rhop.sync_folder 无单文件 put 等价物，
+差异登记见 tests/clip_parity/CLIP_FORMAT_DEGRADATION.md）。
 落点目录 / 备份目录来自参数或 vault 配置，不含部署路径字面量。
 """
 from __future__ import absolute_import
 
-import hashlib
 import os
 import shutil
 import tempfile
@@ -16,11 +20,10 @@ __all__ = ["put", "delete", "list_files", "sha256"]
 
 
 def sha256(path):
-    h = hashlib.sha256()
+    """薄别名：文件字节 -> vools.crypto.sha256（不再自建 hashlib 累加器）。"""
+    from vools.crypto import sha256 as _crypto_sha256
     with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(65536), b""):
-            h.update(chunk)
-    return h.hexdigest()
+        return _crypto_sha256(f.read())
 
 
 def put(local_path, target_dir=None, backup_dir=None):

@@ -1,8 +1,13 @@
 # -*- coding: utf-8 -*-
-"""vault —— Clip 侧配置读取（环境变量 / ~/.vools/config.py）。
+"""vault —— Clip 侧配置读取（环境变量 / ~/.vools/config.py）的薄别名层。
 
+Clip 格式层退化（计划 §3.5 / T0.5.2）：配置读取与 PG DSN 保持原语义
+（vools.crypto 无配置读取等价物）；enc1 令牌解密继续复用核心
+vools.data.vtext.VText.unZipB64 —— vools.crypto 的 Encryptor/Decryptor
+只提供 hash/HMAC/注册式算法，无 enc1/unZipB64 等价物，差异登记见
+tests/clip_parity/CLIP_FORMAT_DEGRADATION.md。不新增 API。
 不落明文凭据：PG DSN 只从 CLIP_PG_DSN / PG_DSN 或用户配置文件读取；
-可选解密复用核心 vools.data.vtext.VText（存在时），缺失时明确报错。
+可选解密缺失时明确报错。
 """
 from __future__ import absolute_import
 

@@ -1,6 +1,9 @@
 # -*- coding: utf-8 -*-
-"""channel —— 注入通道抽象（剪贴板 / 文件 / PG）。
+"""channel —— 注入通道抽象（剪贴板 / 文件 / PG）的**薄别名层**。
 
+Clip 格式层退化（计划 §3.5 / T0.5.2）：剪贴板读写不再自建 PowerShell 子进程，
+统一转发 `vools.rhop.clipboard.write_clipboard`（L123）；变化触发语义由
+`vools.reactive.monitoring.clipboard` 提供（本模块不扩张、不新增 API）。
 剪贴板不可用时 push 自动回退文件通道（一等公民，不静默丢任务）。
 """
 from __future__ import absolute_import
@@ -15,15 +18,16 @@ __all__ = ["push", "ClipboardChannel", "FileChannel", "PGChannel"]
 
 class ClipboardChannel(object):
     def send(self, text, target=None):
-        """Windows PowerShell 剪贴板；不可用时抛异常交给调用方回退。"""
-        import subprocess
-        p = subprocess.Popen(
-            ["powershell", "-NoProfile", "-Command", "Set-Clipboard -Value $input"],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        _, err = p.communicate(text.encode("utf-8"))
-        if p.returncode != 0:
-            raise RuntimeError("clipboard unavailable: %s" % err.decode(
-                "utf-8", "replace")[:200])
+        """薄别名：转发 vools.rhop.clipboard.write_clipboard（函数内惰性）。
+
+        写失败/后端缺失时抛 RuntimeError，保持 push 的文件通道回退语义。
+        """
+        try:
+            from vools.rhop.clipboard import write_clipboard
+        except ImportError as exc:
+            raise RuntimeError("clipboard unavailable: %s" % exc)
+        if not write_clipboard(text):
+            raise RuntimeError("clipboard unavailable")
         return "clipboard"
 
 
