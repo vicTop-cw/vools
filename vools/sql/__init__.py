@@ -9,10 +9,11 @@ vools.sql - SQL 方言框架
 - postgres: PostgreSQL 方言实现
 - sqlite: SQLite 方言实现
 - spark: Spark SQL 方言实现
+- oracle: Oracle 方言实现（2026-11-27 补齐方言层与连接层）
 
-（docstring 从前还列着 mysql / oracle / mssql，但本分发【没有】这三个子模块目录
- —— 2026-10-17 寻虫 BUG-77：它们也因此从 __all__ 里摘掉，见下方注释。要加方言
- 请连子模块实现一起加。）
+（docstring 从前还列着 mysql / oracle / mssql，但本分发【没有】mysql / mssql 这两个
+ 子模块目录 —— 2026-10-17 寻虫 BUG-77：它们也因此从 __all__ 里摘掉，见下方注释；
+ oracle 已于 2026-11-27 落地子模块并回到 __all__。要加方言请连子模块实现一起加。）
 """
 
 from .core.types import SqlTypeMapper, PY_TO_SQL, SQL_TO_PY, infer_arg_types, infer_ret_type, convert_args, convert_result
@@ -87,14 +88,16 @@ __all__ = [
     'get_config_file_path',
     'clear_instance_cache',
 
-    # 方言模块（本分发实际存在且可导入的三个）
+    # 方言模块（本分发实际存在且可导入的四个；oracle 于 2026-11-27 补齐）
     # 注意（2026-10-17 寻虫 BUG-77/79）：这里从前还列着 'mysql' / 'oracle' / 'mssql'
     # —— vools/sql/ 下【没有】这三个子模块目录（实测只有 core/postgres/spark/
     # sqlite），空头名让 `from vools.sql import *` 逐名 getattr 时直接失败，
     # 叠加上面的 __getattr__ 自递归后表现为【整条卡死 >120s】。
+    # 现 mysql / mssql 仍无子模块，故仍不列入；oracle 已有实现，故列入。
     'postgres',
     'sqlite',
     'spark',
+    'oracle',
 
     # 子模块
     # 'manager' 从前在这里被列了【两次】（上面的 manager 函数区 + 这里）——

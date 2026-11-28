@@ -7,7 +7,9 @@
 
 连接参数（可用环境变量覆盖）：
     PG:  host=127.0.0.1 port=5432 user=postgres password=123456 dbname=postgres
-    ORA: user=system password=123456 dsn=127.0.0.1:1521/XEPDB1
+    ORA: user=system password=123456
+         dsn 缺省依次尝试 127.0.0.1:1521/FREEPDB1（23ai Free）、
+         127.0.0.1:1521/XEPDB1（21c XE），可用 ORA_DSN/ORA_USER/ORA_PASSWORD 覆盖
          （需装 oracledb 或 cx_Oracle；本机无则 SKIP，不伪造通过）
     SQLite: 内存库，零依赖
     Spark: 本地 SparkSession（pyspark 2.4.3 / 4.1.1 均可），local[1]
@@ -113,13 +115,23 @@ def run_oracle():
     if driver is None:
         skip("oracle", "connect", "oracledb/cx_Oracle 未安装")
         return
-    dsn = os.environ.get("ORA_DSN", "127.0.0.1:1521/XEPDB1")
+    # 默认依次尝试 23ai Free 的 FREEPDB1 与 21c XE 的 XEPDB1；
+    # 显式指定 ORA_DSN 时只试该 dsn，不做回退推断。
+    _override = os.environ.get("ORA_DSN")
+    dsns = [_override] if _override else ["127.0.0.1:1521/FREEPDB1",
+                                          "127.0.0.1:1521/XEPDB1"]
     user = os.environ.get("ORA_USER", "system")
     pwd = os.environ.get("ORA_PASSWORD", "123456")
-    try:
-        con = driver.connect(user=user, password=pwd, dsn=dsn)
-    except Exception as e:
-        skip("oracle", "connect", "连接失败: %s" % str(e)[:90])
+    con, dsn, last_err = None, None, None
+    for candidate in dsns:
+        try:
+            con = driver.connect(user=user, password=pwd, dsn=candidate)
+            dsn = candidate
+            break
+        except Exception as e:
+            last_err = e
+    if con is None:
+        skip("oracle", "connect", "连接失败: %s" % str(last_err)[:90])
         return
     try:
         cur = con.cursor()

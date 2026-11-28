@@ -25,10 +25,13 @@
 | SQLite     | `sqlite`     | sqlite3（标准库）   | ✅ 完整 |
 | PostgreSQL | `postgres`   | psycopg2 / psycopg  | ✅ 完整 |
 | MySQL      | `mysql`      | pymysql / mysql-connector | ⏳ 计划中 |
-| Oracle     | `oracle`     | cx_Oracle / oracledb | ⏳ 计划中 |
+| Oracle     | `oracle`     | python-oracledb / cx_Oracle | ✅ 可用 |
 | SQL Server | `mssql`      | pymssql / pyodbc    | ⏳ 计划中 |
 
 > 所有方言均接入 `Dialect` 抽象基类和统一连接接口。
+>
+> Oracle 已实现方言层与连接层（`@loop` 并行任务表仍仅支持 PostgreSQL）；真库校验：
+> `python vools/tests/sql/realtime_dialect_check.py oracle`（缺驱动或实例不可达时 SKIP，不伪造通过）。
 
 ---
 
@@ -275,7 +278,7 @@ conn.close()
 | `sqlite` | SQLite 方言模块 |
 | `postgres` | PostgreSQL 方言模块 |
 | `mysql` | MySQL 方言模块（计划中） |
-| `oracle` | Oracle 方言模块（计划中） |
+| `oracle` | Oracle 方言模块 |
 | `mssql` | SQL Server 方言模块（计划中） |
 
 ---
@@ -358,7 +361,10 @@ vools/sql/
 │   ├── dialect.py         # PostgresDialect 实现
 │   └── connection.py      # PostgresConnection 实现
 ├── mysql/                 # MySQL 方言（计划中）
-├── oracle/                # Oracle 方言（计划中）
+├── oracle/                # Oracle 方言
+│   ├── __init__.py
+│   ├── dialect.py         # OracleDialect 实现
+│   └── connection.py      # OracleConnection 实现
 └── mssql/                 # SQL Server 方言（计划中）
 ```
 

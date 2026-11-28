@@ -34,7 +34,7 @@ if _ROOT not in sys.path:
 import vools.sql as S  # noqa: E402
 
 # 本分发实际存在的方言子模块（目录名实测）
-PRESENT_DIALECTS = ['postgres', 'sqlite', 'spark']
+PRESENT_DIALECTS = ['postgres', 'sqlite', 'spark', 'oracle']
 
 
 def test_present_dialects_resolve_by_attribute():
@@ -119,9 +119,22 @@ def test_no_duplicate_entries_in_all():
 
 
 def test_absent_dialects_are_not_declared():
-    """不存在的方言【不能】出现在 __all__ 里（本分发没有 mysql/oracle/mssql）。"""
-    for name in ('mysql', 'oracle', 'mssql'):
+    """不存在的方言【不能】出现在 __all__ 里（本分发没有 mysql/mssql）。
+
+    2026-11-27：oracle 子模块已补齐（vools/sql/oracle/），从"缺失方言"
+    名单中移出，改由 test_oracle_dialect.py 断言其确实可用。
+    """
+    for name in ('mysql', 'mssql'):
         assert name not in S.__all__, \
             '%s 子模块在本分发不存在，却仍挂在 __all__ 上（空头名会让 star import 失败）' % name
         with pytest.raises(AttributeError):
             getattr(S, name)
+
+
+def test_oracle_submodule_now_declared():
+    """oracle 子模块补齐后，属性访问与方言注册都必须成立（回归锁）。"""
+    mod = getattr(S, 'oracle', None)
+    assert mod is not None, 'vools.sql.oracle 拿不到（惰性解析失效）'
+    assert getattr(mod, '__name__', '') == 'vools.sql.oracle'
+    assert S.has_dialect('oracle') is True
+    assert 'oracle' in S.list_dialects()
