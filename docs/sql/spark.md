@@ -594,4 +594,5 @@ print("\nSales analysis completed successfully.")
 |------|------|
 | [vools.sql](index.md) | SQL 工具概览 |
 | [vools.sql.sqlite](sqlite.md) | SQLite 支持 |
-| [vools.sql.postgres](../postgres/index.md) | PostgreSQL 支持 |
+| [vools.sql.postgres](postgres.md) | PostgreSQL 支持 |
+| [vools.sql.oracle](oracle.md) | Oracle 支持 |

@@ -1,8 +1,56 @@
+---
+AIGC:
+    Label: "1"
+    ContentProducer: 001191440300708461136T1XGW3
+    ProduceID: 9f2a11add43fbf12a546606fb2b962ab_ef959fd0ea8311f1a20652540072b1e8
+    ReservedCode1: vg1Z7MFydio7frm4K3ghLyU9DqfS1i518uuE5zd5HTTDr9RLf4KBasH7hcqrO7c3ym95JPqwH8Los8QCjtdaMDIK+qgiptub3+wx4wle/8ax3E6X1ZYg3+0V+5cuZOj5HoSHhQUszkerFTChGQUuIdSyjwZDggL7TERUjVYJk0h0WwoMsm1cgPN1o50=
+    ContentPropagator: 001191440300708461136T1XGW3
+    PropagateID: 9f2a11add43fbf12a546606fb2b962ab_ef959fd0ea8311f1a20652540072b1e8
+    ReservedCode2: vg1Z7MFydio7frm4K3ghLyU9DqfS1i518uuE5zd5HTTDr9RLf4KBasH7hcqrO7c3ym95JPqwH8Los8QCjtdaMDIK+qgiptub3+wx4wle/8ax3E6X1ZYg3+0V+5cuZOj5HoSHhQUszkerFTChGQUuIdSyjwZDggL7TERUjVYJk0h0WwoMsm1cgPN1o50=
+---
+
 # Changelog
 
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased] - vools 工具链升级（兼容破坏迁移说明）
+
+### Oracle 方言子模块 + 专项测试 + 真库校验转 PASS（2026-11-27）
+
+- **新增 `vools/sql/oracle/` 方言子模块**：`OracleDialect` 实现 `Dialect` 抽象全部方法
+  （`get_type_mapper` / `create_connection` / `quote_identifier` / `quote_string` /
+  `get_builder_class` / `get_paramstyle` / `is_available` / `get_config`）：`paramstyle='named'`、
+  标识符双引号（内嵌引号转义为 `""`）、字符串单引号转义；`is_available()` 依次探测
+  `oracledb` → `cx_Oracle`，均缺时返回 False（不伪造可用）。`OracleConnection` 同样双驱动兜底，
+  `dsn` 缺省按 `host:port/service_name` 拼接。已接入 `vools/sql/__init__.py` 延迟加载与
+  `_auto_register_dialect`，`has_dialect('oracle')` 转 True、`list_dialects()` 含 `oracle`。
+- **Oracle 类型映射**：Python → SQL：`int`/`Decimal` → `NUMBER`、`float` → `BINARY_DOUBLE`、
+  `bool` → `NUMBER(1)`、`str` → `VARCHAR2`、`bytes` → `BLOB`、`date` → `DATE`、`datetime` → `TIMESTAMP`；
+  SQL → Python：`NUMBER/NUMERIC/DECIMAL`→`Decimal`、`INTEGER/INT`→`int`、
+  `FLOAT/BINARY_FLOAT/BINARY_DOUBLE`→`float`、`VARCHAR2/NVARCHAR2/CHAR/NCHAR/CLOB/NCLOB/LONG`→`str`、
+  `BLOB/RAW`→`bytes`、`DATE/TIMESTAMP(+TZ)`→`datetime`（Oracle 的 `DATE` 自带时分秒，不映射为 `date`）。
+- **测试（新增 121 例）**：`vools/tests/sql/test_oracle_emitter.py`(18，序数展开语义 +
+  `supports` / `supports_table_show` 契约)、`tests/sql/test_oracle_dialect.py`(50，方言层单元)、
+  `tests/sql/test_oracle_connection.py`(52，Fake driver/cursor 打桩 + 真库用例)、
+  `tests/sql/test_lazy_dialect_attrs.py` 6→7 例（oracle 已声明）。sql 双根合计
+  **172 → 293 例，293 passed（0 fail / 0 error / 0 skip）**。
+- **Oracle 真库校验由 SKIP 转 PASS**：`.venv36`（Python 3.6.8）安装 `oracledb 1.4.2`
+  （thin 模式），连本机 Oracle 23ai Free；`realtime_dialect_check.py oracle`
+  → `2 pass, 0 fail, 0 skip`。dsn 缺省依次尝试 `127.0.0.1:1521/FREEPDB1`（23ai Free）→
+  `127.0.0.1:1521/XEPDB1`（21c XE），`ORA_DSN` / `ORA_USER` / `ORA_PASSWORD` 仍可覆盖。
+- **文档与导出面**：新增 `docs/sql/oracle.md`（连接方式 / 方言配置 / 类型映射表 /
+  vsql 发射器能力 / 测试与真库校验命令 / 限制说明），`docs/sql/index.md` 与
+  `mkdocs.yml` 导航同步；`vools/sql/__init__.py` 的 `__all__` 与模块 docstring 把
+  `oracle` 移入"已实装方言"（`from vools.sql import *` 实测 1.0s 完成，未触发
+  BUG-77 的空头名卡死）。
+- **SQL 文档四方言齐全（2026-11-27 收尾）**：新增 `docs/sql/postgres.md`（编号 #029，
+  体例对齐 `sqlite.md` / `spark.md`，覆盖连接参数校验、`ResultSet`/`Row`、
+  类型映射、`PostgresEmitter` 能力契约与真库校验命令）；`docs/sql/index.md`
+  子模块表与 `mkdocs.yml` 导航补入 PostgreSQL；修正 `sqlite.md` / `spark.md`
+  中指向 `../postgres/index.md` 的失效链接并补齐 Oracle 互链；
+  `vools/sql/README.md` 第 28/278/361 行 Oracle「⏳ 计划中」标记已订正。
+  `HANDOFF_SUMMARY.md` 顶部加「历史文档」过期声明，标注其 2 FAILED / 17 ERROR
+  旧账已全部闭环。
 
 ### vsql 序数展开 + insert or create table + 四方言（2026-11-27）
 
@@ -27,8 +75,9 @@ All notable changes to this project will be documented in this file.
 - **四方言真实连库**（`vools/tests/sql/realtime_dialect_check.py`）：
   PostgreSQL 18.1 PASS（密码 123456 实连）、SQLite3 内存库 PASS、
   Spark 2.4.3 PASS（序数展开 SQL + show databases）；
-  **Oracle SKIP**——本机无 oracledb/cx_Oracle 驱动、无 1521 监听、无安装，
-  不伪造通过；有驱动/连接后 `ORA_DSN`/`ORA_USER`/`ORA_PASSWORD` 可覆盖重跑。
+  **Oracle PASS**——`.venv36` 装 `oracledb 1.4.2` 后连本机 Oracle 23ai Free
+  （`127.0.0.1:1521/FREEPDB1`）实跑通过（早前因无驱动/无监听为 SKIP，已在
+  「Oracle 方言子模块」条目中闭环）；`ORA_DSN`/`ORA_USER`/`ORA_PASSWORD` 可覆盖重跑。
   Spark 建表落盘：本机已有 `E:/Tools/hadoop/bin/{winutils.exe,hadoop.dll}`，
   需显式设 `-Djava.library.path=<HADOOP_HOME>/bin`（driver/executor），否则报
   `UnsatisfiedLinkError: NativeIO$Windows.access0`；补齐后 `create table ... as +
@@ -631,3 +680,4 @@ Python, Nim, C, C++, C#, Java, Kotlin, Scala, Go, Rust, Ruby, PHP, Perl, Lua, Ju
 - 集成测试：发现 → 配置 → 保存 → 加载 完整流程
 - Python 3.10 / 3.13 双版本验证通过
 - Windows / WSL (Linux) 双平台验证通过
+*（内容由AI生成，仅供参考）*

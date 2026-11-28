@@ -1,5 +1,17 @@
 # 交接摘要 — vools 核心包体积优化与发布
 
+> ⚠️ **历史文档（已过期，仅作归档）**：本文档生成于 2026-08-10，记录 0.7.2 发布前的
+> 一次性交接快照。其中的测试统计、Python 环境与待办清单**均不代表当前仓库状态**，
+> 请勿据此判断健康状况或按「二、待处理」的步骤执行。
+>
+> **当前口径（2026-11-27）**
+> - 解释器：`.venv36`（Python 3.6.8）；测试须用 `.venv36\Scripts\python.exe -m pytest`
+> - SQL 双根基线：`pytest vools/tests/sql tests/sql` → 293 passed（0 fail / 0 error / 0 skip）
+> - 文中「2 FAILED / 17 ERROR」旧账已全部闭环：`test_curry_class_method` 通过；
+>   `test_none_with_msgpack_backend` 已加 `skipif`（msgpack 为可选依赖）；
+>   `tests/data/test_itor_nim.py` 现有 18 例全部通过（Nim DLL 可用）
+> - 最新变更与 health 口径以 `CHANGELOG.md` 的 `[Unreleased]` 为准
+
 > 生成时间: 2026-08-10
 > 前一阶段: 已将 `dll32`, `xl`, `bridge`, `reactive` 独立为子包 (`vools-dll32`, `vools-xl`, `vools-bridges`, `vools-rx`)
 > 本阶段目标: 清理重复二进制文件 → 测试通过 → push → 发布到 PyPI → 本地全部重新安装后所有 API 可用

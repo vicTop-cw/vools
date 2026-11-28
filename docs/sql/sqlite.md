@@ -640,5 +640,6 @@ print("Database operations completed successfully.")
 | 模块 | 说明 |
 |------|------|
 | [vools.sql](index.md) | SQL 工具概览 |
+| [vools.sql.postgres](postgres.md) | PostgreSQL 支持 |
 | [vools.sql.spark](spark.md) | Spark SQL 支持 |
-| [vools.sql.postgres](../postgres/index.md) | PostgreSQL 支持 |
+| [vools.sql.oracle](oracle.md) | Oracle 支持 |

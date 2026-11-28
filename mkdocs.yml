@@ -113,7 +113,9 @@ nav:
   - SQL 工具:
     - 概述: sql/index.md
     - SQLite: sql/sqlite.md
+    - PostgreSQL: sql/postgres.md
     - Spark: sql/spark.md
+    - Oracle: sql/oracle.md
   - rhop 协议子项目:
     - 概述: rhop/index.md
     - SftpChannel 使用说明: rhop/sftp-channel.md
