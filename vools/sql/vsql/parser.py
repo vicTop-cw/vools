@@ -60,13 +60,14 @@ __all__ = [
 # ---------------------------------------------------------------- 模型
 
 class VarDef(object):
-    def __init__(self, name, kind, value, line, pg=False, expr=False):
+    def __init__(self, name, kind, value, line, pg=False, expr=False, mapping=None):
         self.name = name
         self.kind = kind          # str / file / expr / run / run_file
         self.value = value
         self.line = line
         self.pg = pg              # @run_pg
         self.expr = expr          # @run 的 SQL 是表达式（需 eval）
+        self.mapping = mapping or {}   # <~ 文件占位符映射 {模板里的名字: 替换文本}
 
 
 class Segment(object):
@@ -362,10 +363,40 @@ def _parse_var_line(s, ln, path):
     name, op, raw_val = m.group(1), m.group(2), m.group(3).strip()
 
     if op == "<~":
-        p = _unquote(raw_val)
-        if p is None:
+        val = raw_val.strip()
+        if not val.startswith("'"):
             raise ParseError("%s:%d  <~ 后必须是单引号路径" % (path, ln))
-        return VarDef(name, "run_file" if is_run else "file", p, ln, pg=pg)
+        # 找路径的闭合单引号（支持反斜杠转义）
+        i, n = 1, len(val)
+        while i < n:
+            if val[i] == "\\":
+                i += 2
+                continue
+            if val[i] == "'":
+                break
+            i += 1
+        if i >= n:
+            raise ParseError("%s:%d  <~ 路径缺少闭合单引号" % (path, ln))
+        p = _unquote(val[:i + 1])
+        rest = val[i + 1:].strip()
+        mapping = {}
+        # 映射：KEY="替换文本"；KEY 可以是标识符（替换 {KEY}/${KEY}），
+        # 也可以是带引号的字面 token（如 '{start_ds}'，整段替换，用于占位符本身带引号的场景）
+        while rest:
+            m2 = re.match(
+                r"('(?:[^'\\]|\\.)*'|[^\s=\"']+)\s*=\s*(\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*')",
+                rest)
+            if not m2:
+                raise ParseError(
+                    "%s:%d  <~ 之后的映射必须是 KEY=\"...\"（KEY 可为标识符或带引号 token）：%s"
+                    % (path, ln, rest))
+            key = m2.group(1)
+            sv = m2.group(2)[1:-1]
+            sv = sv.replace('\\"', '"').replace("\\'", "'").replace("\\\\", "\\")
+            mapping[key] = sv
+            rest = rest[m2.end():].strip()
+        return VarDef(name, "run_file" if is_run else "file", p, ln, pg=pg,
+                      mapping=mapping)
 
     p = _unquote(raw_val)
     if is_run:
@@ -378,13 +409,31 @@ def _parse_var_line(s, ln, path):
 
 
 def _parse_check(rest, path, ln):
-    """@check / @check assert ... / @check wait(interval=,timeout=) / need= / meta=1 / skip
-    / @check rule=key / @check tb=db.tb [part=latest] [metric=count] [col=..] [op=>=] [thr=..]
+    """@check / @depgate / @resgate 的选项解析。
+
+    两种检查，分开命名：
+      depgate（依赖闸门，默认）：自动从本段 SQL 提取依赖表 → tb_meta 探针
+          （先读当日缓存，未命中/落后才探测落盘）→ 未到达则拦。
+          --@check / --@depgate [need=YYYYMMDD] [wait(interval=,timeout=)] [skip]
+      resgate（结果核验）：本段产出 DataFrame 时核验行数（默认非空）。
+          --@resgate / --@check result [min=N] [max=N] [expect=>0] [skip]
+      assert（只读断言）：SQL 自身是单行单列断言，不执行业务。
+          --@check assert [expect=>0] [meta]
+      tb（单表规则）：--@check rule=KEY / --@check tb=db.tb [part=latest]
+          [metric=count] [col=..] [op=>=] [thr=..]
     """
     o = {"mode": "meta", "skip": False, "need": None, "expect": None,
-         "meta": False, "wait": None}
+         "meta": False, "wait": None, "min": None, "max": None,
+         "result": None}
     s = (rest or "").strip()
-    if s.startswith("assert"):
+    _head = s.split()[0].lower() if s.split() else ""
+    if _head in ("result", "resgate", "res"):
+        o["mode"] = "result"
+        s = s[len(_head):].strip()
+    elif _head in ("dep", "depgate"):
+        o["mode"] = "meta"
+        s = s[len(_head):].strip()
+    elif s.startswith("assert"):
         o["mode"] = "assert"
         s = s[6:].strip()
     m = re.match(r"^wait\s*\(([^)]*)\)", s)
@@ -408,6 +457,12 @@ def _parse_check(rest, path, ln):
                 o["expect"] = v
             elif k == "need":
                 o["need"] = v
+            elif k in ("min", "max"):
+                if not v.isdigit():
+                    raise ParseError("%s:%d  @check %s 需要整数：%s" % (path, ln, k, v))
+                o[k] = int(v)
+            elif k == "result":
+                o["result"] = v.lower() not in ("0", "false", "no", "off", "skip")
             elif k in ("rule", "tb", "table", "part", "fixed", "metric",
                        "col", "op", "thr"):
                 o["table" if k == "table" else k] = v
@@ -416,15 +471,15 @@ def _parse_check(rest, path, ln):
         elif tok:
             raise ParseError("%s:%d  @check 参数无法识别：%s" % (path, ln, tok))
     if o.get("rule") or o.get("tb"):
-        if o["mode"] == "assert":
-            raise ParseError("%s:%d  rule/tb 与 assert 不能同时用" % (path, ln))
+        if o["mode"] in ("assert", "result"):
+            raise ParseError("%s:%d  rule/tb 与 assert/result 不能同时用" % (path, ln))
         if o["wait"]:
             raise ParseError("%s:%d  rule/tb 模式不支持 wait" % (path, ln))
         o["mode"] = "tb"
-    if o["skip"] and (o["mode"] == "assert" or o["expect"]):
-        raise ParseError("%s:%d  @check skip 不能和 assert/expect 同时用" % (path, ln))
-    if o["mode"] == "assert" and o["wait"]:
-        raise ParseError("%s:%d  assert 不支持 wait" % (path, ln))
+    if o["skip"] and (o["mode"] in ("assert", "result") or o["expect"]):
+        raise ParseError("%s:%d  @check skip 不能和 assert/result/expect 同时用" % (path, ln))
+    if o["mode"] in ("assert", "result") and o["wait"]:
+        raise ParseError("%s:%d  %s 不支持 wait" % (path, ln, o["mode"]))
     return o
 
 
@@ -437,6 +492,7 @@ class Job(object):
         self.var_defs = var_defs
         self.nodes = nodes
         self.source = ""        # 模板原文（run_key 用；compile_text 会回填）
+        self._lazy = set()      # <~ 文件变量：延迟到段渲染时再注入（循环变量可见）
 
     # ---------- 编译期校验 ----------
 
@@ -480,6 +536,7 @@ class Job(object):
 
     def eval_vars(self, rt):
         ctx = CTX()
+        self._lazy = set()
         for v in self.var_defs:
             if v.kind == "str":
                 ctx.put(v.name, v.value)
@@ -491,18 +548,27 @@ class Job(object):
                     raise VsqlError("%s:%d  <~ 文件不存在：%s" % (self.path, v.line, p))
                 with open(p, "r", encoding="utf-8") as f:
                     content = f.read()
-                # 文件内容里的 ${X} 在 bind 阶段用“已定义变量”替换一次（不递归）
-                try:
-                    content = rt.render(content, ctx)
-                except KeyError as e:
-                    names = str(e).strip("'").split(";")
-                    raise VsqlError(
-                        "%s:%d  <~ 文件引用了未定义变量：%s（文件 %s）"
-                        % (self.path, v.line, ", ".join(names), p))
+                # 占位符映射：标识符 KEY 换 {KEY}/${KEY}；带引号 token 整段替换
+                for k, rep in (v.mapping or {}).items():
+                    if re.match(r"^[A-Za-z_]\w*$", k):
+                        content = content.replace("${%s}" % k, rep)
+                        content = content.replace("{%s}" % k, rep)
+                    else:
+                        content = content.replace(k, rep)
                 if v.kind == "run_file":
+                    # 执行型必须现在就有确定 SQL：立即渲染
+                    try:
+                        content = rt.render(content, ctx)
+                    except KeyError as e:
+                        names = str(e).strip("'").split(";")
+                        raise VsqlError(
+                            "%s:%d  <~ 文件引用了未定义变量：%s（文件 %s）"
+                            % (self.path, v.line, ", ".join(names), p))
                     self._bind_run(rt, ctx, v, content)
                 else:
+                    # 普通文件变量：原样存，段渲染时注入正文，再统一 render 一次
                     ctx.put(v.name, content)
+                    self._lazy.add(v.name)
             elif v.kind == "run":
                 sql = rt.eval_expr(v.value, ctx) if v.expr else v.value
                 self._bind_run(rt, ctx, v, sql)
@@ -541,9 +607,12 @@ class Job(object):
                     raw = ctx.get(n.var, "")
                     parts = [p.strip() for p in str(raw).split(n.sep)]
                     parts = [p for p in parts if p]
-                    if len(parts) > 100:
-                        raise VsqlError("%s:%d  @loop %s 展开 %d 次，超过 100 上限"
-                                        % (self.path, n.line, n.name, len(parts)))
+                    # 串行展开要防手滑（一次跑上千段）；并行模式每个迭代只是入队一条任务，
+                    # 允许到 5000（按天回溯一年 ~366 也是正常量级）。
+                    limit = 5000 if n.parallel_work_id is not None else 100
+                    if len(parts) > limit:
+                        raise VsqlError("%s:%d  @loop %s 展开 %d 次，超过 %d 上限"
+                                        % (self.path, n.line, n.name, len(parts), limit))
                     for p in parts:
                         nv = dict(vals)
                         nv[n.var] = p
@@ -553,8 +622,18 @@ class Job(object):
 
     def _do_render(self, rt, ctx, seg, vals):
         c = ctx.child(vals)
+        text = seg.text
+        # 文件变量延迟注入：先把文件内容替换进正文，再统一渲染一次，
+        # 这样文件里的 ${VAR} 也能拿到 @loop 的当前迭代值（方案A）。
+        if self._lazy:
+            for name in self._lazy:
+                if name not in c:
+                    continue
+                pat = re.compile(r"\$\{" + name + r"\}|\$" + name + r"\b")
+                if pat.search(text):
+                    text = pat.sub(lambda m, _v=c[name]: _v, text)
         try:
-            return rt.render(seg.text, c), c
+            return rt.render(text, c), c
         except KeyError as e:
             names = str(e).strip("'").split(";")
             raise MissingVar("%s:%d  %s  缺失变量：%s"
