@@ -15,6 +15,12 @@ INTENTIONAL_DIFFS（对 Clip 真源的有意偏差登记，R2/R3 裁决）：
    本仓文档结构为根 docs/（vools/ 是包目录无 docs），故实际落
    docs/sql/vsql_check_modes.md（与 docs/sql/spark.md 等并列）。
 4. Clip 对拍测试在真源不可用时 pytest.skip（本地 CI 不依赖 D 盘真源）。
+5. 回归修复（S6a 交互，team-lead 裁决 A，2026-11-29）：tests/sql/
+   test_vsql_api_sync_g1_g7.py（untracked 第四路资产）4 处 mock 签名
+    / （L86/L116/L211/L312）
+   不接受 S6a 对齐 Clip 后 _exec_one 无条件透传的 row_expect kwarg
+   （Clip 真源 vsql.py:903 逐字一致）→ TypeError。修复为
+    等，仅签名跟进，语义零变更。
 """
 import ast
 import json
