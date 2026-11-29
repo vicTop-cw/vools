@@ -425,8 +425,14 @@ class Runtime(object):
     def run_sql(self, sql):
         return self.vdf()(sql)
 
-    def _write_df_to_table(self, df, target, pcols, mode="overwrite"):
-        """把 DataFrame 动态分区写入目标表；补齐 Spark 2.x 三开关并恢复。"""
+    def _write_df_to_table(self, df, target, pcols, mode="overwrite",
+                           row_expect=None):
+        """把 DataFrame 动态分区写入目标表；补齐 Spark 2.x 三开关并恢复。
+
+        row_expect: None=不做结果核验；{"min":n,"max":m,"expect":">0"}
+                    =写前先算行数（结果核验 resgate），回执带 rows/empty。
+        min/max/expect 任一有值 → 精确 count；否则只做 limit(1) 非空检查。
+        """
         spark = getattr(df, "sparkSession", None)
         if spark is None:
             spark = self._spark
@@ -454,15 +460,40 @@ class Runtime(object):
             spark.conf.set("spark.sql.sources.partitionOverwriteMode", "dynamic")
             spark.conf.set("hive.exec.dynamic.partition", "true")
             spark.conf.set("hive.exec.dynamic.partition.mode", "nonstrict")
-            order = [c for c in df.columns if c not in pcols]
-            order += [c for c in pcols if c in df.columns]
-            df.select(*order).write.mode(mode).insertInto(target)
+            # 列名去重（对齐 Clip 2026-11-28）：union all 裸 null / 常量会让 df
+            # 出现同名列（如 NULL×4），按名 select 会报 Reference 'xxx' is
+            # ambiguous；insertInto 按位置写，先重命名成唯一名再重排分区列到末尾。
+            names = [str(c) for c in df.columns]
+            uniq, seen = [], {}
+            for c in names:
+                k = seen.get(c, 0) + 1
+                seen[c] = k
+                uniq.append(c if k == 1 else "%s__d%d" % (c, k))
+            d = df.toDF(*uniq) if uniq != names else df
+            order = [c for c in uniq if c not in pcols]
+            order += [c for c in pcols if c in uniq]
+            out = d.select(*order)
+            # 结果核验：写入前先确认产出非空，避免用空结果覆盖掉好数据
+            rows = None
+            empty = None
+            if row_expect is not None:
+                exact = any(row_expect.get(k) is not None
+                            for k in ("min", "max", "expect"))
+                if exact:
+                    rows = int(out.count())
+                    empty = (rows == 0)
+                else:
+                    empty = (out.limit(1).count() == 0)
+                self.log("resgate %s rows=%s empty=%s" % (target, rows, empty))
+            out.write.mode(mode).insertInto(target)
         finally:
             for k, v in old_vals.items():
                 try:
                     spark.conf.set(k, v)
                 except Exception:
                     pass
+        return {"table": target, "mode": mode, "part_cols": pcols,
+                "rows": rows, "empty": empty}
 
     def _df_create_only(self, df, target, pcols):
         """建表：优先 DataFrame.create_only / df_ext；否则用 Spark 原生 saveAsTable。"""
@@ -499,17 +530,19 @@ class Runtime(object):
             raise
 
     def _create_or_insert(self, rest, target, pcols, mode="overwrite",
-                          ensure_table=False):
+                          ensure_table=False, row_expect=None):
         """跑尾部返回表的 SQL 得到 df，按需建表，再动态分区写入。"""
         from .ordinals import expand_ordinals
         df = self.vdf()(expand_ordinals(rest))
         info = None
         if ensure_table:
             info = self._df_create_only(df, target, pcols)
-        self._write_df_to_table(df, target, pcols, mode=mode)
-        return {"table": target, "part_cols": pcols, "create_only": info}
+        wr = self._write_df_to_table(df, target, pcols, mode=mode,
+                                     row_expect=row_expect)
+        return {"table": target, "part_cols": pcols, "create_only": info,
+                "rows": wr.get("rows"), "empty": wr.get("empty")}
 
-    def run_statement(self, sql):
+    def run_statement(self, sql, row_expect=None):
         """执行一条语句（vsql 段的统一入口）。
 
         除普通 SQL 外，额外支持两种「自制」写法：
@@ -522,6 +555,9 @@ class Runtime(object):
         2) create table [if not exists] T partition(...) as|with ...
            —— 用 DataFrame 的 schema 建表（DataFrame.create_only），
               再按动态分区 overwrite 写入；兼容 `as` 前缀作为旧写法。
+
+        row_expect: 结果核验（resgate）参数；非 None 时写入前先算行数，
+        所有走 _write_df_to_table / _create_or_insert 的分支透传。
         """
         head = _skip_lead(sql or "")
         if not head:
@@ -546,12 +582,14 @@ class Runtime(object):
             # or create table：表不存在先建表，再写入；尾部接任意返回表的 SQL
             if m.group("orcreate"):
                 return self._create_or_insert(rest, target, pcols,
-                                              mode=mode, ensure_table=True)
+                                              mode=mode, ensure_table=True,
+                                              row_expect=row_expect)
 
             # 表返回语句（show partitions / show databases / describe / values）直接跑 df 写入
             if _TABLE_RETURN_HDR.match(rest):
                 return self._create_or_insert(rest, target, pcols,
-                                              mode=mode, ensure_table=False)
+                                              mode=mode, ensure_table=False,
+                                              row_expect=row_expect)
 
             # with ... select：重排成 with 前缀 + select（Spark 方言惯例）
             if rest.lower().startswith("with"):
@@ -579,7 +617,8 @@ class Runtime(object):
             target = mc.group(2)
             pcols = _parse_part_cols(mc.group(3))
             return self._create_or_insert(rest, target, pcols,
-                                          mode="overwrite", ensure_table=True)
+                                          mode="overwrite", ensure_table=True,
+                                          row_expect=row_expect)
 
         return self.run_sql(head)
 
@@ -889,6 +928,69 @@ class Runtime(object):
         if n > 0:
             return True, part, ""
         return False, part, "empty(row_cnt=0 src=%s)" % src
+
+    # ---------- 结果核验 resgate ----------
+
+    def result_check(self, res, min_rows=None, max_rows=None, expect=None):
+        """对 DataFrame / 写入结果做行数核验（对齐 Clip 2026-11-28）。
+
+        返回 dict: {kind: df|write|none, rows: int|None, empty: bool|None,
+                   bad: bool, actual: int|None}
+        - 默认只做 limit(1) 非空检查（便宜）；
+        - 给了 min_rows/max_rows/expect 才做精确 count。
+        """
+        info = {"kind": "none", "rows": None, "empty": None, "bad": False,
+                "actual": None}
+        if res is None:
+            return info
+        if isinstance(res, dict):
+            # _write_df_to_table 回执
+            info["kind"] = "write"
+            info["rows"] = res.get("rows")
+            info["empty"] = res.get("empty")
+            if info["rows"] is not None:
+                info["actual"] = info["rows"]
+            return info
+        if not (hasattr(res, "limit") and hasattr(res, "columns")):
+            return info
+        info["kind"] = "df"
+        need_exact = (min_rows is not None or max_rows is not None
+                      or expect not in (None, ""))
+        if need_exact:
+            try:
+                n = int(res.count())
+            except Exception as e:
+                info["err"] = "count 失败: %s" % str(e)[:120]
+                return info
+            info["rows"] = n
+            info["actual"] = n
+            info["empty"] = (n == 0)
+            return info
+        try:
+            info["empty"] = (res.limit(1).count() == 0)
+        except Exception as e:
+            info["err"] = "非空检查失败: %s" % str(e)[:120]
+        return info
+
+    @staticmethod
+    def _row_ok(n, min_rows=None, max_rows=None, expect=None):
+        """行数是否满足 min/max/expect（expect 支持 >、>=、<、<=、=）。"""
+        if n is None:
+            return True
+        if min_rows is not None and n < int(min_rows):
+            return False
+        if max_rows is not None and n > int(max_rows):
+            return False
+        if expect not in (None, ""):
+            exp = str(expect).strip()
+            m = re.match(r"^(>=|<=|>|<|=)\s*(\d+)$", exp)
+            if m:
+                op, thr = m.group(1), int(m.group(2))
+                return {">=": n >= thr, ">": n > thr,
+                        "<=": n <= thr, "<": n < thr, "=": n == thr}[op]
+            if exp.isdigit():
+                return n >= int(exp)
+        return True
 
     def _check_one(self, table, want):
         try:
