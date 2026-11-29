@@ -325,6 +325,16 @@ def compile_text(text, path="<text>"):
             i += 1
             continue
 
+        # 别名注解（对齐 Clip 2026-11-28）：--@depgate / --@resgate
+        if name == "depgate":
+            pending["check"] = _parse_check("dep " + rest, path, ln)
+            i += 1
+            continue
+        if name == "resgate":
+            pending["check"] = _parse_check("result " + rest, path, ln)
+            i += 1
+            continue
+
         err("未知注解 @%s" % name, ln)
 
     if not has_sql(buf) and (
