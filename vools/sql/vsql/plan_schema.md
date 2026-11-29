@@ -47,9 +47,9 @@
 | `name` | string\|null | 是 | `@sql` 段名；未命名为 `null` |
 | `line` | int | 是 | 段起始行号 |
 | `text` | string | 是 | SQL 原文（注释保留；占位符原文保留） |
-| `check` | bool | 是 | 是否带 `@check` |
-| `check_mode` | string\|null | 是 | `meta` / `assert` / `tb` / null |
-| `check_opts` | object | 是 | `@check` 参数字典（`need`/`expect`/`skip`/`wait`/`rule`/`tb`/...；值均为 string/bool/嵌套 string 字典） |
+| `check` | bool | 是 | 是否带 `@check`（含 `--@depgate` / `--@resgate` 别名注解） |
+| `check_mode` | string\|null | 是 | `meta` / `result` / `assert` / `tb` / null。**2026-11-29 vsql 对齐追加 `result`**；`meta` 即 depgate（依赖闸门，`--@depgate` 等价 `--@check`） |
+| `check_opts` | object | 是 | `@check` 参数字典（`need`/`expect`/`skip`/`wait`/`rule`/`tb`/...；值均为 string/bool/嵌套 string 字典）。**2026-11-29 追加可选键**：`min`（int，resgate 最小行数）、`max`（int，resgate 最大行数）、`result`（bool，depgate 放行后是否做结果核验，false=off） |
 | `save` | [string, string]\|null | 是 | `["dir"|"file", target]`；未声明为 `null` |
 | `loops` | array\<[string, string]\> | 是 | 外层 `@loop` 的 `[loop名, 循环变量]` 链（由内到外的源文件顺序） |
 
@@ -73,3 +73,10 @@
 4. emit 等价性：对同一份 plan.json 与同一组注入（vDF/get_modify_times/
    formatter/run_date），两侧 `emit_sql` 输出逐字一致。
 5. 未知 `kind` / 缺 `kind` / `version != 1` 一律拒绝并报错（fail-closed）。
+
+## v1 兼容规则（2026-11-29 vsql 对齐，resgate/depgate）
+
+- `check_mode` 新枚举值 `result`、`check_opts` 新键 `min` / `max` / `result`
+  均为**可选新增**：旧 plan 不含这些键时按原语义装载（meta 模式无结果核验）；
+  新 plan 含这些键时序列化/反序列化必须**原样保留**（不做白名单裁剪）。
+- 读取方必须忽略未知键（向前兼容）；**不升 version，仍为 `1`**。
