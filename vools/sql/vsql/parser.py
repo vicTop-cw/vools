@@ -766,6 +766,28 @@ class Job(object):
 
     # ---------- 并行支持（对齐 Clip 真源 vsql.py:565-600） ----------
 
+    def _res_check(self, rt, tag, res, opts, log):
+        """resgate（结果核验）：结果是 DataFrame / 写入产物时核验行数。"""
+        mn = opts.get("min")
+        mx = opts.get("max")
+        exp = opts.get("expect")
+        info = rt.result_check(res, min_rows=mn, max_rows=mx, expect=exp)
+        kind = info.get("kind")
+        if kind == "none":
+            log("[%s] resgate: 非 DataFrame，跳过" % tag)
+            return
+        if info.get("err"):
+            log("[%s] resgate: %s（不阻断）" % (tag, info["err"]))
+            return
+        n = info.get("rows")
+        if n is not None and not rt._row_ok(n, min_rows=mn, max_rows=mx, expect=exp):
+            raise VsqlError("%s  resgate 未通过：rows=%s（min=%s max=%s expect=%s）"
+                            % (tag, n, mn, mx, exp))
+        if info.get("empty"):
+            raise VsqlError("%s  resgate 结果为 0 行，已阻断写入/继续" % tag)
+        log("[%s] resgate ok%s" % (
+            tag, (" rows=%s" % n) if n is not None else "（非空）"))
+
     def parallel_loop(self):
         """返回声明了 parallel_work_id 的最外层 LoopNode；没有则 None（串行）。"""
         for n in self.nodes:
@@ -834,12 +856,18 @@ class Job(object):
                 self._meta_check(rt, tag, sql, opts, cache, log)
             return ("assert", 0)
 
-        # ---- meta 闸门 ----
+        # ---- 前置检查：depgate（默认）/ tb 规则 / resgate ----
+        need_result = False
         if (seg.check or check) and not opts.get("skip"):
-            if opts.get("rule") or opts.get("tb"):
+            if seg.check_mode == "result":
+                need_result = True          # 显式结果核验
+            elif opts.get("rule") or opts.get("tb"):
                 self._tb_check(rt, tag, opts, log)
             else:
                 self._meta_check(rt, tag, sql, opts, cache, log)
+                # 依赖闸门放行后顺带核验产出，默认开；result=off 可关。
+                # 全局 check=True 的无注解段（seg.check=False）不做 result 检查。
+                need_result = bool(seg.check and opts.get("result") is not False)
 
         if seg.save:
             mode, target = seg.save
@@ -850,9 +878,15 @@ class Job(object):
             log("[%s] dry-run，跳过执行" % tag)
             return ("skip", 0)
 
+        row_expect = None
+        if need_result:
+            row_expect = {"min": opts.get("min"), "max": opts.get("max"),
+                          "expect": opts.get("expect")}
         stmts = split_statements(sql)
         for k, st in enumerate(stmts, 1):
-            res = rt.run_statement(st)
+            res = rt.run_statement(st, row_expect=row_expect)
+            if need_result:
+                self._res_check(rt, tag, res, opts, log)
             if sink is not None:
                 sink({"tag": tag, "seg": seg, "sql": st,
                       "idx": k, "total": len(stmts), "res": res})
