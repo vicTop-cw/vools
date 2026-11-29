@@ -16,11 +16,17 @@ DSL（薄层，注解全部可选；纯 SQL 可直接运行）：
         --@run_pg R <~ 'fx.sql' ;    # 走 vPg
     }
 
-    --@check                         # 元数据闸门：依赖表倒排首条 modify_time == 执行当天
-    --@check need=20261112           # 覆盖期望日期（need=run_date 为默认）
+    --@check                         # 依赖闸门（depgate，默认）：自动提取本段依赖表，
+                                     #   走 tb_meta 探针（先查当日缓存，未命中才探测落盘），
+                                     #   倒排分区 >= 执行日才放行
+    --@depgate                       # 同 --@check（推荐写法，见名知意）
+    --@check need=20261112           # 覆盖期望日期（need > run_date > 生产当日，统一 yyyymmdd）
     --@check wait(interval=120, timeout=1800)
     --@check skip
+    --@check result=off              # depgate 放行后不做结果核验
     --@check assert expect=>0        # 只读断言（单行单列，不执行业务）
+    --@resgate [min=1 max=.. expect=>0]   # 结果核验（resgate）：产出 DataFrame/写入行数核验
+    --@check result [min=1]          # 同 --@resgate
     --@sql load_month                # 段命名（文件内唯一）
     --@save dir:'/path/dir'          # 渲染后的 SQL 文本落盘（必须给路径）
     insert overwrite table db.t ... ;

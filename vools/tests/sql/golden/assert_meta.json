@@ -1,0 +1,30 @@
+{
+  "base_dir": "",
+  "nodes": [
+    {
+      "check": true,
+      "check_mode": "assert",
+      "check_opts": {
+        "expect": null,
+        "max": null,
+        "meta": true,
+        "min": null,
+        "mode": "assert",
+        "need": null,
+        "result": null,
+        "skip": false,
+        "wait": null
+      },
+      "kind": "segment",
+      "line": 2,
+      "loops": [],
+      "name": null,
+      "save": null,
+      "text": "select 1 from db.e ;"
+    }
+  ],
+  "source": "--@check assert meta=1\nselect 1 from db.e ;\n",
+  "src": "<text>",
+  "vars": [],
+  "version": 1
+}

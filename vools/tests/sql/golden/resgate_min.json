@@ -1,0 +1,30 @@
+{
+  "base_dir": "",
+  "nodes": [
+    {
+      "check": true,
+      "check_mode": "result",
+      "check_opts": {
+        "expect": null,
+        "max": null,
+        "meta": false,
+        "min": 1,
+        "mode": "result",
+        "need": null,
+        "result": null,
+        "skip": false,
+        "wait": null
+      },
+      "kind": "segment",
+      "line": 2,
+      "loops": [],
+      "name": null,
+      "save": null,
+      "text": "insert overwrite table db.b select 1 ;"
+    }
+  ],
+  "source": "--@resgate min=1\ninsert overwrite table db.b select 1 ;\n",
+  "src": "<text>",
+  "vars": [],
+  "version": 1
+}

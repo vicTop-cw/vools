@@ -1,0 +1,30 @@
+{
+  "base_dir": "",
+  "nodes": [
+    {
+      "check": true,
+      "check_mode": "meta",
+      "check_opts": {
+        "expect": null,
+        "max": null,
+        "meta": false,
+        "min": null,
+        "mode": "meta",
+        "need": "20261128",
+        "result": null,
+        "skip": false,
+        "wait": null
+      },
+      "kind": "segment",
+      "line": 2,
+      "loops": [],
+      "name": null,
+      "save": null,
+      "text": "insert overwrite table db.a select * from db.src ;"
+    }
+  ],
+  "source": "--@depgate need=20261128\ninsert overwrite table db.a select * from db.src ;\n",
+  "src": "<text>",
+  "vars": [],
+  "version": 1
+}

@@ -1,0 +1,30 @@
+{
+  "base_dir": "",
+  "nodes": [
+    {
+      "check": true,
+      "check_mode": "meta",
+      "check_opts": {
+        "expect": null,
+        "max": null,
+        "meta": false,
+        "min": null,
+        "mode": "meta",
+        "need": null,
+        "result": false,
+        "skip": false,
+        "wait": null
+      },
+      "kind": "segment",
+      "line": 2,
+      "loops": [],
+      "name": null,
+      "save": null,
+      "text": "select * from db.c ;"
+    }
+  ],
+  "source": "--@check result=off\nselect * from db.c ;\n",
+  "src": "<text>",
+  "vars": [],
+  "version": 1
+}
