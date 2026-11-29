@@ -163,3 +163,67 @@ def test_a2_6_plan_schema_md_exists_and_pins_v1():
     assert "v1" in content and "version" in content
     for field in ("version", "src", "base_dir", "vars", "nodes"):
         assert "`%s`" % field in content, field
+
+
+# ==================== vsql-align S8/T0.4.2：resgate/depgate round-trip ====================
+
+def test_t042_roundtrip_depgate_and_resgate_new_fields():
+    """plan.json round-trip 保留 resgate/depgate 新字段（S8/T0.4.2 判据）。
+
+    --@depgate need=... → check_mode=meta + need 保留；
+    --@resgate min=1 max=99 result=on → check_mode=result + min/max/result 保留；
+    version 恒 1（只增字段不升 version）。
+    """
+    src = ("--@depgate need=20261128\n"
+           "insert overwrite table db.a select * from db.src ;\n"
+           "--@resgate min=1 max=99 result=on\n"
+           "insert overwrite table db.b select 1 ;\n")
+    job = vsql.compile_text(src)
+    plan = vplan.job_to_plan(job)
+    plan2 = json.loads(json.dumps(plan, ensure_ascii=False))
+    job2 = vplan.plan_to_job(plan2)
+
+    segs = [n for n in job2.nodes if getattr(n, "check", False)]
+    assert len(segs) == 2
+    s1, s2 = segs
+    # --@depgate 等价 --@check（mode=meta），need= 原样保留
+    assert s1.check_mode == "meta"
+    assert s1.check_opts.get("need") == "20261128"
+    # --@resgate → mode=result，min/max/result 三键原样保留（int/bool 类型不变）
+    assert s2.check_mode == "result"
+    o = s2.check_opts
+    assert o.get("min") == 1 and o.get("max") == 99
+    assert o.get("result") is True
+    # v1：只增字段不升 version
+    assert plan2["version"] == 1
+
+
+def test_t042_roundtrip_result_off_and_check_alias():
+    """--@check result=off 与 --@check result 两种写法 round-trip 后语义一致。"""
+    src = ("--@check result=off\n"
+           "select * from db.c ;\n"
+           "--@check result\n"
+           "select * from db.d ;\n")
+    job = vsql.compile_text(src)
+    plan2 = json.loads(json.dumps(vplan.job_to_plan(job), ensure_ascii=False))
+    job2 = vplan.plan_to_job(plan2)
+    segs = [n for n in job2.nodes if getattr(n, "check", False)]
+    assert len(segs) == 2
+    off, on = segs
+    # result=off → mode=meta（depgate 默认）+ result=False
+    assert off.check_mode == "meta"
+    assert off.check_opts.get("result") is False
+    # --@check result → mode=result
+    assert on.check_mode == "result"
+    assert on.check_opts.get("result") is None
+
+
+def test_t042_plan_schema_md_documents_new_fields():
+    """plan_schema.md 已记载 result 枚举与 min/max/result 键（S7+S8 一致性）。"""
+    pkg_dir = os.path.dirname(inspect.getfile(vplan))
+    with open(os.path.join(pkg_dir, "plan_schema.md"), "r",
+              encoding="utf-8") as f:
+        content = f.read()
+    for token in ("`result`", "`min`", "`max`", "depgate", "resgate",
+                  "不升 version"):
+        assert token in content, token
