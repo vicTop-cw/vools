@@ -825,21 +825,70 @@ class Runtime(object):
             return s[:10]
 
     def check_tables(self, tables, need=None, cache=None):
-        """返回 (ok, failures)；failures=[(table, last, reason)]。"""
-        if self._get_modify_times is None:
-            raise RuntimeError("get_modify_times 不可用：请在 p3 环境运行，或注入 Runtime(...)")
-        want = need or self.prod_date()
+        """依赖闸门 depgate：判定依赖表是否已到达。返回 (ok, failures)。
+
+        failures=[(table, part_spec, reason)]。
+
+        判定链路（对齐 Clip 2026-11-28，与 precheck 一致）：
+          1) tb_meta.probe（当日事实缓存优先）：缓存命中直接判定；
+          2) 缓存未命中或缓存分区落后 run_date → 才真正探测并落盘；
+          3) 无 tb_meta（本地单测）→ 退回 get_modify_times 倒排首条。
+        cache key 为 (table, want_ds)，避免跨日期复用。
+        """
+        # 期望日：need= 显式指定 > 运行日 run_date > 生产成本地当天
+        want = need or self.run_date or self.prod_date()
+        want_ds = str(want).replace("-", "")[:8]
         cache = {} if cache is None else cache
         fails = []
         for t in tables:
-            if t in cache:
-                ok, last, reason = cache[t]
+            key = (t, want_ds)
+            if key in cache:
+                ok, last, reason = cache[key]
             else:
-                ok, last, reason = self._check_one(t, want)
-                cache[t] = (ok, last, reason)
+                ok, last, reason = self._depgate_one(t, want_ds)
+                cache[key] = (ok, last, reason)
             if not ok:
                 fails.append((t, last, reason))
         return (len(fails) == 0), fails
+
+    def _depgate_one(self, table, want_ds):
+        """单表 depgate：tb_meta 探针（缓存优先）→ (ok, part_spec, reason)。"""
+        try:
+            import tb_meta
+        except Exception:
+            # 本地无 tb_meta：退回老逻辑（get_modify_times）
+            return self._check_one(table, want_ds)
+        try:
+            db, tb = tb_meta.split_tb(table)
+        except Exception as e:
+            return False, None, "表名非法: %s" % str(e)[:120]
+        if not tb:
+            return False, None, "表名为空"
+        try:
+            rec = tb_meta.probe(db, tb, selector="latest", run_date=want_ds,
+                                count=True, write=True)
+        except Exception as e:
+            return False, None, "probe 异常: %s" % str(e)[:180]
+        src = rec.get("src") or ""
+        part = rec.get("part_spec") or ""
+        pds = str(rec.get("part_ds") or "")
+        if rec.get("err"):
+            return False, part, "probe 失败(%s): %s" % (src, rec.get("err"))
+        if rec.get("has_ds_part") == 1:
+            if pds and pds >= want_ds:
+                return True, "%s src=%s rows=%s" % (part, src, rec.get("row_cnt")), ""
+            return False, part, "stale(part_ds=%s<%s src=%s)" % (
+                pds or "-", want_ds, src)
+        # 非分区/全量表：只认「有数据」
+        try:
+            n = int(rec.get("row_cnt"))
+        except Exception:
+            n = None
+        if n is None:
+            return False, part, "非分区表无法取行数(src=%s)" % src
+        if n > 0:
+            return True, part, ""
+        return False, part, "empty(row_cnt=0 src=%s)" % src
 
     def _check_one(self, table, want):
         try:
@@ -863,7 +912,8 @@ class Runtime(object):
         if last is None:
             return False, None, "modify_time 为空"
         ld = self.local_date_of(last)
-        if ld == str(want)[:10]:
+        # 期望日可能是 yyyymmdd（depgate 退回路径）或 yyyy-MM-dd（旧调用），统一去掉 - 再比
+        if ld.replace("-", "") == str(want).replace("-", "")[:8]:
             return True, last, ""
         return False, last, "last=%s（按 %+dh 折算 %s）≠ 期望 %s" % (
             str(last)[:19], self.tz_offset_hours, ld, str(want)[:10])
