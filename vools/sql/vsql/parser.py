@@ -727,9 +727,14 @@ class Job(object):
         return str(need)
 
     def _meta_check(self, rt, tag, sql, opts, cache, log):
+        """depgate（依赖闸门）：自动提取本段 SQL 的依赖表 → 探针判定。
+
+        探针本身缓存优先（Runtime._depgate_one → tb_meta.probe）；
+        无 tb_meta 时退回 get_modify_times，保证本地可单测。
+        """
         tables = deps_of(sql)
         if not tables:
-            log("[%s] check: 无依赖表，跳过" % tag)
+            log("[%s] depgate: 无依赖表，跳过" % tag)
             return
         need = self._need_of(opts, rt)
         wait = (opts or {}).get("wait")
@@ -744,11 +749,11 @@ class Job(object):
         except RuntimeError as e:
             raise VsqlError("%s  %s" % (tag, e))
         if not good:
-            msg = ["%s  依赖表未更新：%d/%d" % (tag, len(fails), len(tables))]
-            for t, last, why in fails:
-                msg.append("  x %s  last=%s  %s" % (t, last, why))
+            msg = ["%s  depgate 依赖表未就绪：%d/%d" % (tag, len(fails), len(tables))]
+            for t, part, why in fails:
+                msg.append("  x %s  %s  %s" % (t, part or "-", why))
             raise CheckFailed("\n".join(msg))
-        log("[%s] check: %d/%d 张表已更新" % (tag, len(tables), len(tables)))
+        log("[%s] depgate: %d/%d 张表已到达" % (tag, len(tables), len(tables)))
 
     def _tb_check(self, rt, tag, opts, log):
         """@check rule=... / @check tb=...：查 vic_tb_part_daily + 规则判定。"""

@@ -136,14 +136,15 @@ def _stale_gmt(table):
 
 
 def test_a2_2_check_failed_two_cases():
-    # 例 1：依赖表未更新（注入 get_modify_times 返回旧时间）-> CheckFailed
+    # 例 1：依赖表未就绪（注入 get_modify_times 返回旧时间）-> CheckFailed
+    # （S6b/T0.3.2 日志面改造：消息改 depgate 依赖表未就绪，判定语义不变）
     rt = vsql.Runtime(run_date="20261124", get_modify_times=_stale_gmt,
                       prod_today=lambda: "2026-11-24", log=_NOOP_LOG)
     job = vsql.compile_text(
         "--@check\ninsert overwrite table db.a select * from db.src ;\n")
     with pytest.raises(vsql.CheckFailed) as ei:
         job.run(rt=rt)
-    assert "依赖表未更新" in str(ei.value)
+    assert "depgate 依赖表未就绪" in str(ei.value)
     # 例 2：need= 指定日期与实际更新日期不符 -> CheckFailed
     def fresh_gmt(table):
         return [{"modify_time": "2026-11-24 10:00:00"}]
@@ -153,7 +154,7 @@ def test_a2_2_check_failed_two_cases():
         "--@check need=20200101\nselect 1 from db.b ;\n")
     with pytest.raises(vsql.CheckFailed) as ei2:
         job2.run(rt=rt2)
-    assert "依赖表未更新" in str(ei2.value)
+    assert "depgate 依赖表未就绪" in str(ei2.value)
 
 
 def test_a2_2_unknown_statement_passthrough_two_cases():
