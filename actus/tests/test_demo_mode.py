@@ -47,11 +47,16 @@ def test_demo_expansion_tolerates_non_dict_data():
 
 
 def test_demo_kind_runs_exec_path_and_attaches(monkeypatch):
-    """dispatch 层：demo 必须走 execute（执行入口块）并附加展开内容。"""
+    """dispatch 层：**有 entry** 的 demo 必须走 execute（执行入口块）并附加展开内容。
+
+    2026-12-02 语义收紧后：只有带 entry 入口块的 demo 才进入演示模式递归；
+    无 entry 的文档型 demo 走 demo_not_executable（见下一条测试）。
+    """
     from vools.actus import executor as ex
     from vools.actus import indexer
 
     demo = _demo_action([{"language": "python", "tags": ["main"], "source": 'print("hi")'}])
+    demo.meta["entry"] = "main"  # 有入口块的 demo 才走演示模式递归（新契约）
 
     class _FakeRef:
         path = "fake.actus.schema.md"
@@ -73,3 +78,47 @@ def test_demo_kind_runs_exec_path_and_attaches(monkeypatch):
     assert result["status"] == "ok"
     assert calls == ["myapp.demo"], "demo 应先执行入口块"
     assert result["data"]["demo"]["block_count"] == 1
+
+
+def test_demo_without_entry_fails_semantically(monkeypatch):
+    """无 entry 的文档型 demo（如 calculator.demo）被 run → 语义化 failed +
+    demo_not_executable，不再炸 KeyError('entry') 被兜成 internal。
+
+    鉴别力（修复前实现必红的构造）：旧代码无 entry 直接递归 exec 路径，
+    在 action.entry property（model.py 直接下标取 meta['entry']）上抛
+    KeyError，最终 error.code == 'internal'——本断言必红。
+    新契约三要点：①code=demo_not_executable；②message 点名主动作指引；
+    ③data.demo 仍附代码块展开（demo 的价值就是展示形态）。
+    """
+    from vools.actus import executor as ex
+    from vools.actus import indexer
+
+    # 无 entry 的文档型 demo（与 calculator.demo.actus.md 同形态）
+    demo = _demo_action([{"language": "python", "tags": [], "source": 'print("doc")'}])
+
+    class _FakeRef:
+        path = "fake.actus.schema.md"
+
+    monkeypatch.setattr(indexer, "get_action", lambda aid, d=None: _FakeRef())
+    monkeypatch.setattr(ex, "load_and_validate", lambda p: demo)
+
+    calls = []
+
+    def fake_execute(action_id, params=None, **kw):
+        calls.append(action_id)
+        return {"status": "ok", "data": {"result": "ran"}}
+
+    real_execute = ex.execute
+    monkeypatch.setattr(ex, "execute", fake_execute)
+    result = real_execute("myapp.demo", {})
+
+    assert result["status"] == "failed"
+    error = result["error"]
+    assert error["code"] == "demo_not_executable", error
+    assert "不可执行" in error["message"]
+    assert "主动作" in error["message"], "message 必须点名 demo: 字段指向的主动作指引"
+    assert error["details"]["kind"] == "demo"
+    assert calls == [], "无 entry 的 demo 不得递归执行任何代码"
+    # 代码块展开仍要附上（demo 的展示价值不因不可执行而丢失）
+    assert result["data"]["demo"]["block_count"] == 1
+    assert result["data"]["demo"]["expanded"][0]["only_code"] is True

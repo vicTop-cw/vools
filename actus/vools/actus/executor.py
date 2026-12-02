@@ -368,8 +368,26 @@ def execute(action_id: str, params: dict = None,
         # 出口条件『link 合并参数执行』因此不达标。
         kind = str(getattr(action_obj, 'kind', '') or 'exec').lower()
         if kind == 'demo' and not getattr(_demo_ctx, 'active', False):
-            # 阶段3：demo 演示模式 = 执行入口块 + 把全部代码块按 only-code 展开输出。
+            # demo 演示模式 = 执行入口块 + 把全部代码块按 only-code 展开输出。
             # 用线程局部标志避免 execute 递归回来再次进入演示分支。
+            # 但**无 entry 的文档型 demo**（如 calculator.demo，cfg 无入口块）
+            # 不可执行任何代码——此前直接递归会在 exec 路径的 action.entry
+            # property 上炸 KeyError 被兜成 internal（调用方看不出是 demo 形态
+            # 问题，2026-12-02 实测）。改为语义化 failed + demo_not_executable，
+            # 仍附代码块展开（demo 的价值就是展示形态，docs/03 §5.4）。
+            if not action_obj.meta.get('entry'):
+                result = {
+                    'status': 'failed', 'data': {},
+                    'error': {
+                        'code': 'demo_not_executable',
+                        'message': (f"demo 动作 {action_id} 没有 entry 入口块，"
+                                    f"不可执行；demo 是非可执行展示资产"
+                                    f"（docs/03 §5.4），请运行其 demo: 字段指向"
+                                    f"的主动作"),
+                        'details': {'kind': 'demo', 'action_id': action_id},
+                    },
+                }
+                return _attach_demo_expansion(result, action_obj)
             _demo_ctx.active = True
             try:
                 result = execute(action_id, params, confirmed=confirmed,

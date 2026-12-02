@@ -57,6 +57,10 @@ ERROR_CODES = [
     # 覆盖保护：目标已存在且调用方没有显式 force。scaffold 一直在用这个码，
     # 本轮把它登记进来（此前只在代码里出现、名单里没有）。
     'action_exists',
+    # 2026-12-02：无 entry 的文档型 demo 被 run 时此前炸 KeyError('entry') 被
+    # executor 兜底包装成 internal——调用方看不出是 demo 形态问题。executor 的
+    # demo 分派分支现发放此码（failed + 语义指引 + 附代码块展开）。
+    'demo_not_executable',
 ]
 
 class ActionError(Exception):

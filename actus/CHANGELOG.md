@@ -8,6 +8,27 @@
 
 ## [Unreleased]
 
+### ✅ 2026-12-02：修复 demo 动作 run 的 internal KeyError（新增 demo_not_executable 码）
+
+- **现象**：`actus run` 无 entry 的文档型 demo（如 `actus.basics.calculator.demo`）
+  报 `internal / KeyError 'entry'`——demo 分派递归 exec 路径后，
+  `Action.entry` property（model.py 直接下标取 `meta['entry']`）在缺 entry 时抛
+  KeyError，被 executor 兜底包装成 internal，调用方看不出是 demo 形态问题。
+- **修法**：executor 的 demo 分派分支在递归前查 entry——无 entry 的文档型 demo
+  返回 `failed + demo_not_executable`（新码，已登记 ERROR_CODES），message 点名
+  「demo 是非可执行展示资产（docs/03 §5.4），请运行其 demo: 字段指向的主动作」，
+  且 `data.demo` 仍附代码块展开（展示价值不因不可执行丢失）；有 entry 的 demo
+  维持演示模式递归不变。
+- **测试锚反转**：`test_demo_kind_runs_exec_path_and_attaches` 原构造的 demo 无
+  entry 却断言递归执行成功（旧行为固化）——补 `"entry": "main"` 表达有入口块
+  前提；新增 `test_demo_without_entry_fails_semantically`（三要点断言 + 鉴别力
+  注释：修复前实现必红）。
+- **回归实测**：demo/kind 家族 + 错误码对账 129 passed；`-k "demo or executor"`
+  宽网 184 passed，唯一红 `test_kind_family_e2e`（slow 标记 e2e）经定性为环境级
+  既有失败——traceback 指到 `subprocess.py:1554` FileNotFoundError（WinError 2，
+  WindowsApps python 子进程可执行解析），失败点在 OS exec 层、修复代码未被执行到。
+- 端到端复验：CLI 实跑 calculator.demo → 语义化报错 + 指引 + 展开附体齐全。
+
 ### ✅ 2026-12-02：阶段 1 观察窗证据包补齐（12-07 裁决前置弹药）
 
 - **run 全链路首度实跑通关**（此前复验只到 build_index 层）：`actus run actus.wordcount`
