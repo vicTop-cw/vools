@@ -27,8 +27,35 @@ class PlanError(VsqlError):
     """plan.json schema 校验失败。"""
 
 
+def _loop_mode(node, var_defs):
+    """v2 展开策略：变量值编译期可解（`str` 字面量）且按 sep 拆分 ≤100 → static。
+
+    与 vsql-mbt PLAN_DAG_MODES §2.2 同口径（≤100 静态展开，超出/不可解 → dynamic）。
+    """
+    vd = None
+    for v in var_defs:
+        if v.name == node.var:
+            vd = v
+            break
+    if vd is None or vd.kind != "str":
+        return "dynamic"
+    sep = node.sep or ","
+    vals = [x for x in vd.value.split(sep) if x.strip() != ""]
+    return "static" if len(vals) <= 100 else "dynamic"
+
+
+def _annotate_loop_modes(nodes, var_defs):
+    """递归为 loop 节点标注 mode（幂等；决定性的，供 plan 序列化）。"""
+    for n in nodes:
+        if isinstance(n, LoopNode):
+            n.mode = _loop_mode(n, var_defs)
+            _annotate_loop_modes(n.body, var_defs)
+
+
 def job_to_plan(job):
     """Job -> plan dict（schema v1）。字段见 plan_schema.md。"""
+    # v2：先为 loop 标注展开策略（static|dynamic），再序列化。
+    _annotate_loop_modes(job.nodes, job.var_defs)
     return {
         "version": SCHEMA_VERSION,
         "src": job.path,
@@ -41,12 +68,17 @@ def job_to_plan(job):
                 "line": v.line, "pg": bool(v.pg), "expr": bool(v.expr),
                 # v1 追加可选字段：<~ 文件占位符映射。缺字段 = 无映射（旧 plan 兼容）。
                 "mapping": dict(v.mapping or {}),
+                # v1 追加（2026-12-02 对齐 vsql-mbt v2）：@run 家族方言与形态。
+                #   dialect : sqlite|pg|mysql|oracle|spark|""（配置默认）
+                #   run_form: "sql"（<-）| "file"（<~）| ""
+                # 旧键 pg/expr/kind 一律保留（读取方仍可只认旧键）。
+                "dialect": getattr(v, "dialect", "") or "",
+                "run_form": getattr(v, "run_form", "") or "",
             }
             for v in job.var_defs
         ],
         "nodes": _nodes_to_plan(job.nodes),
     }
-
 
 def plan_to_job(plan):
     """plan dict -> Job（schema 校验失败抛 PlanError）。"""
@@ -64,7 +96,9 @@ def plan_to_job(plan):
         var_defs.append(VarDef(
             v["name"], v["kind"], v["value"], v.get("line", 0),
             pg=bool(v.get("pg", False)), expr=bool(v.get("expr", False)),
-            mapping=dict(v.get("mapping") or {})))
+            mapping=dict(v.get("mapping") or {}),
+            dialect=v.get("dialect", "") or "",
+            run_form=v.get("run_form", "") or ""))
 
     nodes = _nodes_from_plan(plan["nodes"])
     job = Job(plan["src"], plan.get("base_dir") or "", var_defs, nodes)
@@ -99,7 +133,9 @@ def _nodes_to_plan(nodes):
     for n in nodes:
         if isinstance(n, Segment):
             out.append({
-                "kind": "segment",
+                # v1 追加（2026-12-02 对齐 vsql-mbt v2）：`@block` 段 kind="block"，
+                # 普通段仍为 "segment"（旧读取方按 "segment" 分支不受影响）。
+                "kind": "block" if getattr(n, "is_block", False) else "segment",
                 "name": n.name,
                 "line": n.line,
                 "text": n.text,
@@ -108,6 +144,11 @@ def _nodes_to_plan(nodes):
                 "check_opts": n.check_opts or {},
                 "save": list(n.save) if n.save else None,
                 "loops": [[ln, lv] for ln, lv in n.loops],
+                # v1 追加：段修饰与文件级依赖（解析层结构化；规划层消费见 v2 计划）。
+                "transforms": list(getattr(n, "transforms", []) or []),
+                "sinks": list(getattr(n, "sinks", []) or []),
+                "dialect": getattr(n, "dialect", None),
+                "after": [dict(d) for d in (getattr(n, "afters", []) or [])],
             })
         elif isinstance(n, LoopNode):
             out.append({
@@ -115,6 +156,8 @@ def _nodes_to_plan(nodes):
                 "name": n.name, "var": n.var, "sep": n.sep, "line": n.line,
                 # v1 追加字段：并行声明（None=串行；""=运行期 engine；非空=固定）
                 "parallel_work_id": getattr(n, "parallel_work_id", None),
+                # v1 追加（v2）：展开策略 static|dynamic（值编译期可解且 ≤100 → static）
+                "mode": getattr(n, "mode", None),
                 "body": _nodes_to_plan(n.body),
             })
         else:
@@ -136,11 +179,32 @@ def _nodes_from_plan(nodes):
             save = n.get("save")
             seg.save = (save[0], save[1]) if save else None
             seg.loops = [(p[0], p[1]) for p in (n.get("loops") or [])]
+            seg.transforms = list(n.get("transforms") or [])
+            seg.sinks = list(n.get("sinks") or [])
+            seg.dialect = n.get("dialect")
+            seg.afters = [dict(d) for d in (n.get("after") or [])]
+            out.append(seg)
+        elif n["kind"] == "block":
+            # v2：`@block` 段；回读为 Segment + is_block=True（保持 isinstance 语义）
+            seg = Segment(n["text"], n.get("line", 0))
+            seg.name = n.get("name")
+            seg.check = bool(n.get("check", False))
+            seg.check_mode = n.get("check_mode")
+            seg.check_opts = n.get("check_opts") or {}
+            save = n.get("save")
+            seg.save = (save[0], save[1]) if save else None
+            seg.loops = [(p[0], p[1]) for p in (n.get("loops") or [])]
+            seg.transforms = list(n.get("transforms") or [])
+            seg.sinks = list(n.get("sinks") or [])
+            seg.dialect = n.get("dialect")
+            seg.afters = [dict(d) for d in (n.get("after") or [])]
+            seg.is_block = True
             out.append(seg)
         elif n["kind"] == "loop":
             node = LoopNode(n["name"], n["var"], n.get("sep", ","),
                             n.get("line", 0),
                             parallel_work_id=n.get("parallel_work_id"))
+            node.mode = n.get("mode")
             node.body = _nodes_from_plan(n.get("body") or [])
             out.append(node)
         else:

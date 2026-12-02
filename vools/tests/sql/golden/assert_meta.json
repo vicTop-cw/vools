@@ -2,6 +2,7 @@
   "base_dir": "",
   "nodes": [
     {
+      "after": [],
       "check": true,
       "check_mode": "assert",
       "check_opts": {
@@ -15,12 +16,15 @@
         "skip": false,
         "wait": null
       },
+      "dialect": null,
       "kind": "segment",
       "line": 2,
       "loops": [],
       "name": null,
       "save": null,
-      "text": "select 1 from db.e ;"
+      "sinks": [],
+      "text": "select 1 from db.e ;",
+      "transforms": []
     }
   ],
   "source": "--@check assert meta=1\nselect 1 from db.e ;\n",

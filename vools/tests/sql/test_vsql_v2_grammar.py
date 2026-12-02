@@ -6,8 +6,11 @@
 
 Python 3.6 兼容：不用 f-string / 海象 / dataclasses。
 """
+import json
+
 import pytest
 
+from vools.sql.vsql import plan as vplan
 from vools.sql.vsql.errors import ParseError, Unsupported
 from vools.sql.vsql.parser import compile_text
 
@@ -256,3 +259,65 @@ class TestS9RunFamily(object):
         v = job.var_defs[0]
         assert v.kind == "run_file"
         assert v.pg is True
+
+
+# ------------------------------------------------------ P2 plan IR 追加键
+
+_P2_TEXT = (
+    "--@var {\n"
+    "DSS <- '202601,202602'\n"
+    "F <~ 'f.txt'\n"
+    "--@run_pg R <~ 'f.sql'\n"
+    "--}\n"
+    "--@after a.vsql#2\n"
+    "--@transform py:m.f\n"
+    "--@sink pg:t mode=append\n"
+    "--@dialect postgres\n"
+    "--@block prep { set a=1; set b=2; --}\n"
+    "--@loop mon_loop(DSS) {\n"
+    "select 1;\n"
+    "--}\n"
+    "--@loop file_loop(F) {\n"
+    "select 2;\n"
+    "--}\n")
+
+
+class TestP2PlanIR(object):
+
+    def test_plan_carries_v2_keys(self):
+        plan = vplan.job_to_plan(_job(_P2_TEXT))
+        assert plan["version"] == 1                      # 仍为 v1（只追加）
+        by = dict((v["name"], v) for v in plan["vars"])
+        assert by["R"]["dialect"] == "pg"
+        assert by["R"]["run_form"] == "file"
+        assert by["R"]["pg"] is True                     # 旧键保留
+        assert by["DSS"]["dialect"] == "" and by["DSS"]["run_form"] == ""
+
+        blk = [n for n in plan["nodes"] if n["kind"] == "block"][0]
+        assert blk["dialect"] == "pg"                    # postgres → pg 归一
+        assert blk["transforms"] == ["py:m.f"]
+        assert blk["sinks"] == ["pg:t mode=append"]
+        assert blk["after"] == [{"file": "a.vsql", "segs": ["2"]}]
+
+        loops = dict((n["name"], n) for n in plan["nodes"] if n["kind"] == "loop")
+        assert loops["mon_loop"]["mode"] == "static"     # 字面量 2 项 ≤100
+        assert loops["file_loop"]["mode"] == "dynamic"   # file 变量不可编译期解
+
+    def test_roundtrip_preserves_v2_keys(self):
+        job = _job(_P2_TEXT)
+        plan = vplan.job_to_plan(job)
+        job2 = vplan.plan_to_job(json.loads(json.dumps(plan)))
+        plan2 = vplan.job_to_plan(job2)
+        assert plan2 == plan                             # 追加键回读保真
+
+    def test_old_plan_without_new_keys_still_loads(self):
+        old = {"version": 1, "src": "x.vsql", "vars": [
+            {"name": "A", "kind": "str", "value": "v", "line": 1,
+             "pg": False, "expr": False}],
+            "nodes": [{"kind": "segment", "name": None, "text": "select 1;",
+                       "line": 2, "check": False, "check_mode": None,
+                       "check_opts": {}, "save": None, "loops": []}]}
+        job = vplan.plan_to_job(old)                     # 不得因缺新键而炸
+        assert job.var_defs[0].dialect == ""
+        assert job.nodes[0].transforms == []
+        assert job.nodes[0].is_block is False

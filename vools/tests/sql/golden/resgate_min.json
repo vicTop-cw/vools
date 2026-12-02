@@ -2,6 +2,7 @@
   "base_dir": "",
   "nodes": [
     {
+      "after": [],
       "check": true,
       "check_mode": "result",
       "check_opts": {
@@ -15,12 +16,15 @@
         "skip": false,
         "wait": null
       },
+      "dialect": null,
       "kind": "segment",
       "line": 2,
       "loops": [],
       "name": null,
       "save": null,
-      "text": "insert overwrite table db.b select 1 ;"
+      "sinks": [],
+      "text": "insert overwrite table db.b select 1 ;",
+      "transforms": []
     }
   ],
   "source": "--@resgate min=1\ninsert overwrite table db.b select 1 ;\n",

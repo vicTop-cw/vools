@@ -2,6 +2,7 @@
   "base_dir": "",
   "nodes": [
     {
+      "after": [],
       "check": true,
       "check_mode": "meta",
       "check_opts": {
@@ -15,12 +16,15 @@
         "skip": false,
         "wait": null
       },
+      "dialect": null,
       "kind": "segment",
       "line": 2,
       "loops": [],
       "name": null,
       "save": null,
-      "text": "select * from db.c ;"
+      "sinks": [],
+      "text": "select * from db.c ;",
+      "transforms": []
     }
   ],
   "source": "--@check result=off\nselect * from db.c ;\n",

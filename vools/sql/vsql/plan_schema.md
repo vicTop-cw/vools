@@ -75,6 +75,26 @@
    formatter/run_date），两侧 `emit_sql` 输出逐字一致。
 5. 未知 `kind` / 缺 `kind` / `version != 1` 一律拒绝并报错（fail-closed）。
 
+## v1 追加字段（2026-12-02，对齐 vsql-mbt **v2**）
+
+> 来源：`../vsql-mbt/PLAN_DAG_MODES_20261201.md` + `PLAN_SYNC_SINK_TRANSFORM_DIALECT_20261202.md`；
+> 本仓增量计划：`../../docs/PLAN_vsql_align_mbt_v2_20261202.md`（P2）。**仍为 v1，只追加不改名**。
+
+| 位置 | 键 | 类型 | 说明 |
+|---|---|---|---|
+| `vars[]` | `dialect` | string | `@run` 家族方言：`sqlite` / `pg` / `mysql` / `oracle` / `spark`；`""` = 配置默认（裸 `@run`）。旧键 `pg` 保留（等价 `dialect=="pg"`） |
+| `vars[]` | `run_form` | string | `@run` 取值形态：`sql`（`<-`）/ `file`（`<~`）；非 run 变量为 `""` |
+| `nodes[]`（段） | `kind` | string | 现为 `"segment"` \| `"block"`：`@block NAME { … --}` 的原子段为 `"block"`（回读为 `Segment` + `is_block=True`） |
+| `nodes[]`（段） | `transforms` | array\<string\> | `--@transform` 声明（按顺序，原文）；无则 `[]` |
+| `nodes[]`（段） | `sinks` | array\<string\> | `--@sink` 声明（按顺序，原文）；无则 `[]` |
+| `nodes[]`（段） | `dialect` | string\|null | `--@dialect` 归一后的名字（如 `postgres`→`pg`）；未声明为 `null` |
+| `nodes[]`（段） | `after` | array\<{file,segs}\> | `--@after` 文件级依赖；`segs=[]` 表示整个文件；未声明为 `[]` |
+| `nodes[]`（loop） | `mode` | string\|null | 展开策略：`static`（变量值为字面量且按 `sep` 拆分 ≤100）\| `dynamic`（其它）；`None` = 未标注 |
+| —— | `lineage` | —— | **预留（暂不产出）**：血缘辅助 `reads/writes`，待 vsql-mbt T0r7 定稿后追加 |
+
+**兼容规则**：以上全部为**可选新增**；旧 plan（不含这些键）仍可 `plan_to_job` 装载（缺省 `[]` / `null` / `""`）。
+读取方必须忽略未知键；`version` 保持 `1`。
+
 ## v1 兼容规则（2026-11-29 vsql 对齐，resgate/depgate）
 
 - `check_mode` 新枚举值 `result`、`check_opts` 新键 `min` / `max` / `result`

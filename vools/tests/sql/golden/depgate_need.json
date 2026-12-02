@@ -2,6 +2,7 @@
   "base_dir": "",
   "nodes": [
     {
+      "after": [],
       "check": true,
       "check_mode": "meta",
       "check_opts": {
@@ -15,12 +16,15 @@
         "skip": false,
         "wait": null
       },
+      "dialect": null,
       "kind": "segment",
       "line": 2,
       "loops": [],
       "name": null,
       "save": null,
-      "text": "insert overwrite table db.a select * from db.src ;"
+      "sinks": [],
+      "text": "insert overwrite table db.a select * from db.src ;",
+      "transforms": []
     }
   ],
   "source": "--@depgate need=20261128\ninsert overwrite table db.a select * from db.src ;\n",
