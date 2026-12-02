@@ -319,13 +319,34 @@ def test_scaffold_default_output_dir_uses_repo_root(clean_env, tmp_path):
         os.path.abspath(str(repo / "actions" / "repo1.actus.md")))
 
 
-def test_scaffold_default_output_dir_uses_module_inference(clean_env, tmp_path,
-                                                           monkeypatch):
-    """output_dir=None 且无 repo_root → 从 scaffold.__file__ 上三级推 actions/（覆盖 298-301）。
+def test_scaffold_default_output_dir_prefers_actus_repo_root(clean_env,
+                                                             tmp_path):
+    """output_dir=None 且无 repo_root、ACTUS_REPO_ROOT 已设 → 写进
+    ACTUS_REPO_ROOT/actions（覆盖 298-301 的 env 优先分支）。
+
+    鉴别力：旧行为（无视 env 直接走 scaffold.__file__ 上三级）下，
+    产物会落到模块树 actions/ 而非 tmp_path/actions —— 本断言必红。
+    wheel 车道下 __file__ 上三级是 site-packages，env 优先是唯一正确落点。
+    """
+    result = scaffold_action("demo action", action_id="actus.gen.envroot1",
+                             trust="sandbox")
+    expected = tmp_path / "actions" / "envroot1.actus.md"
+    assert expected.is_file(), \
+        "ACTUS_REPO_ROOT 已设时必须落 env_root/actions，实得 %r" % (result["path"],)
+    assert os.path.normcase(result["path"]) == os.path.normcase(
+        os.path.abspath(str(expected)))
+
+
+def test_scaffold_default_output_dir_falls_back_to_module_inference(
+        clean_env, tmp_path, monkeypatch):
+    """output_dir=None、无 repo_root 且 ACTUS_REPO_ROOT 未设 → 从
+    scaffold.__file__ 上三级推 actions/（覆盖 298-301 的兜底分支）。
 
     monkeypatch scaffold 模块的 __file__ 指向 tmp 假层级
     <tmp>/pkg/sub/scaffold.py → 推导 <tmp>/actions。
+    clean_env 先设了 env，这里显式 delenv 才能命中兜底分支。
     """
+    monkeypatch.delenv("ACTUS_REPO_ROOT", raising=False)
     fake_pkg = tmp_path / "pkg" / "sub"
     fake_pkg.mkdir(parents=True)
     monkeypatch.setattr(scaffold_mod, "__file__", str(fake_pkg / "scaffold.py"))
@@ -333,7 +354,7 @@ def test_scaffold_default_output_dir_uses_module_inference(clean_env, tmp_path,
                              trust="sandbox")
     expected = tmp_path / "actions" / "infer1.actus.md"
     assert expected.is_file(), \
-        "无 output_dir/repo_root 时必须从 __file__ 推导 actions/: %r" % (result["path"],)
+        "无 output_dir/repo_root/env 时必须从 __file__ 推导 actions/: %r" % (result["path"],)
 
 
 # ---------------------------------------------------------------------------

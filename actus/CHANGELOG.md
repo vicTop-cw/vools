@@ -8,6 +8,23 @@
 
 ## [Unreleased]
 
+### ✅ 2026-12-02：修复 scaffold output_dir 缺省分支的 ACTUS_REPO_ROOT 漂移
+
+- `scaffold.scaffold_action` 的 `output_dir` 缺省分支此前只认显式 `repo_root`
+  参数，不读 `ACTUS_REPO_ROOT` 环境变量，与模块头 `_TEMPLATES_DIR` 约定
+  （env 优先 → `__file__` 上三级兜底）不一致——wheel 车道下不显式传参时
+  产物会推导到 site-packages（2026-11-19 wheel 车道复跑挖出的内部漂移）。
+- 修法：缺省分支补 env 优先层（`ACTUS_REPO_ROOT` → env 未设才退回
+  `__file__` 上三级），与 `_TEMPLATES_DIR` 同一手势；docstring 同步。
+- 测试锚反转：`test_scaffold_default_output_dir_uses_module_inference`
+  原用 `clean_env`（env 已设）却断言走 `__file__` 推导，恰是把漂移行为
+  固化成锚——改名 `..._falls_back_to_module_inference` 并 `delenv` 后测兜底；
+  新增 `test_scaffold_default_output_dir_prefers_actus_repo_root` 锁 env 优先
+  契约（旧行为下必红，具备鉴别力）。
+- 回归实测：`-k scaffold` 全测试面 49 passed 零回归（r97 + safety 定向
+  34 passed）；行为变化仅限「repo_root/output_dir 均未传且 env 已设」组合，
+  回落车道下 env 与 `__file__` 推导等价，零行为差异。
+
 ### ✅ 2026-11-23：T0r10 计划口径回写（victo 授权）
 
 - `future_plan.txt` §4 阶段1 出口条件由「迁移 ≥8 真实动作进资产池」（易被误读为本仓动作数 KPI）

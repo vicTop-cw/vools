@@ -156,7 +156,8 @@ def scaffold_action(
         description: 动作用途的自然语言描述。
         action_id: 指定动作 id（缺省自动生成）。
         trust: 信任级别（默认 audit，见 docs/07）。
-        output_dir: 输出目录（缺省 = repo_root/actions/ 或模块推断的 actions/）。
+        output_dir: 输出目录（缺省 = repo_root/actions/；未传 repo_root 时读
+            ACTUS_REPO_ROOT/actions/，env 未设才退回模块推断的 actions/）。
         author: 作者标识。
         repo_root: 仓库根目录（用于定位 actions/ 和 _meta/）。
         force: 目标动作文件已存在时是否覆盖（默认 False = 拒绝覆盖）。
@@ -296,9 +297,16 @@ def scaffold_action(
         if repo_root:
             output_dir = os.path.join(repo_root, "actions")
         else:
-            output_dir = os.path.join(
-                os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-                "actions")
+            # 与模块头 _TEMPLATES_DIR 同一手势：ACTUS_REPO_ROOT 优先。
+            # wheel 车道下 __file__ 上三级会落到 site-packages（不是任何项目根），
+            # 须先读环境变量，env 未设才退回 __file__ 推导（回落车道下二者等价）。
+            env_root = os.environ.get('ACTUS_REPO_ROOT')
+            if env_root:
+                output_dir = os.path.join(env_root, "actions")
+            else:
+                output_dir = os.path.join(
+                    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                    "actions")
     os.makedirs(output_dir, exist_ok=True)
     # 文件名：id 最后一段
     file_name = aid.rsplit('.', 1)[-1] + '.actus.md'
