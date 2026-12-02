@@ -103,3 +103,53 @@ class TestS6Block(object):
     def test_block_with_classic_brace_too(self):
         job = _job("--@block prep {\nset a=1;\n}\nselect 1;\n")
         assert job.nodes[0].is_block is True
+
+
+# ------------------------------------------------------------ S7 --@after
+
+class TestS7After(object):
+
+    def test_four_forms(self):
+        job = _job(
+            "--@after a.vsql\n"
+            "--@after b.vsql#2\n"
+            "--@after c.vsql#[1,3,5]\n"
+            "--@after d.vsql#agg_month\n"
+            "select 1;\n")
+        seg = job.nodes[0]
+        assert len(seg.afters) == 4
+        assert seg.afters[0] == {"file": "a.vsql", "segs": []}
+        assert seg.afters[1] == {"file": "b.vsql", "segs": ["2"]}
+        assert seg.afters[2] == {"file": "c.vsql", "segs": ["1", "3", "5"]}
+        assert seg.afters[3] == {"file": "d.vsql", "segs": ["agg_month"]}
+
+    def test_multi_target_on_one_line_and_dedup(self):
+        job = _job("--@after a.vsql, b.vsql#2\n--@after a.vsql\nselect 1;\n")
+        seg = job.nodes[0]
+        assert len(seg.afters) == 2          # 堆叠去重
+        assert [d["file"] for d in seg.afters] == ["a.vsql", "b.vsql"]
+
+    def test_afters_attach_to_next_segment_only(self):
+        # 注：连续 SQL 行按 v2 属**同一段**（段 = 连续 SQL 区域），故用注解切出两段
+        job = _job("--@after a.vsql\nselect 1;\n--@check need=1\nselect 2;\n")
+        assert len(job.nodes) == 2
+        assert len(job.nodes[0].afters) == 1
+        assert job.nodes[1].afters == []
+
+    def test_malformed_are_rejected(self):
+        for bad in ("--@after\n", "--@after a.vsql#\n", "--@after #2\n",
+                    "--@after a.vsql#[1,]\n", "--@after a.vsql#a b\n",
+                    "--@after a.vsql#[1,3\n"):
+            with pytest.raises(ParseError):
+                _job(bad + "select 1;\n")
+
+    def test_segment_number_constraints(self):
+        for bad in ("--@after a.vsql#0\n", "--@after a.vsql#01\n",
+                    "--@after a.vsql#[-1]\n"):
+            with pytest.raises(ParseError):
+                _job(bad + "select 1;\n")
+
+    def test_outside_project_is_rejected(self):
+        for bad in ("--@after /abs/x.vsql\n", "--@after C:\\\\abs\\\\x.vsql\n"):
+            with pytest.raises(ParseError):
+                _job(bad + "select 1;\n")

@@ -91,6 +91,9 @@ class Segment(object):
         # `kind="block"`（见 PLAN_vsql_align_mbt_v2_20261202.md S11），此处先留标记，
         # 不改变既有 plan v1 输出（零金样漂移）。
         self.is_block = False
+        # v2：`--@after` 文件级依赖（吸附紧随段，堆叠去重）。解析层只做结构化，
+        # 跨文件解析与建图属工程级切片；plan.json 暂不序列化（S11）→ plan v1 零漂移。
+        self.afters = []
 
     def loop_display(self, vals):
         """{'DSS': '202601'} -> {'mon_loop': '202601'}（按 loop 名展示/命名）。"""
@@ -116,6 +119,116 @@ class LoopNode(object):
         #   非空 = 固定 engine 标识（单机调试用，生产建议用 --engine-id 覆盖）
         self.parallel_work_id = parallel_work_id
         self.body = []
+
+
+_AFTER_RE = re.compile(r"^([^#\s]+)(?:#(.*))?$", re.S)
+
+
+def _split_top_commas(s):
+    """按顶层逗号切分（`[...]` 内的逗号属段列表，不切）。"""
+    out = []
+    cur = []
+    depth = 0
+    for ch in s:
+        if ch == "[":
+            depth += 1
+        elif ch == "]":
+            if depth > 0:
+                depth -= 1
+        if ch == "," and depth == 0:
+            out.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+    out.append("".join(cur))
+    return out
+
+
+def _check_seg_ref(item, ln, path, whole):
+    """段引用合法性（v2）：`N`（≥1、无前导零）或段名（无空格/方括号/#）。"""
+    if re.search(r"[\s\[\]#]", item):
+        raise ParseError(
+            "%s:%d  [E_AFTER_SYNTAX] --@after 段引用非法：%s（在 %s）"
+            % (path, ln, item, whole))
+    if item[0] in ("-", "+"):
+        raise ParseError(
+            "%s:%d  [E_AFTER_SEG] --@after 段号必须 ≥1（不允许符号）：%s"
+            % (path, ln, item))
+    if item[0].isdigit():
+        ok = item.isdigit() and int(item) >= 1 and (len(item) == 1 or item[0] != "0")
+        if not ok:
+            raise ParseError(
+                "%s:%d  [E_AFTER_SEG] --@after 段号必须 ≥1 且无前导零：%s"
+                % (path, ln, item))
+
+
+def _parse_after(rest, ln, path):
+    """解析 `--@after`（v2，对齐 vsql-mbt）。
+
+    语法：`--@after <target>[, <target>]*`，
+    `target := file | file#N | file#[N,..] | file#<段名>`。
+    返回 [{file, segs}]（去重保序）；错误码随信息前缀携带。
+    """
+    if not rest.strip():
+        raise ParseError(
+            "%s:%d  [E_AFTER_SYNTAX] --@after 需要目标" % (path, ln))
+    out = []
+    for piece in _split_top_commas(rest):
+        t = piece.strip()
+        if not t:
+            raise ParseError(
+                "%s:%d  [E_AFTER_SYNTAX] --@after 目标为空" % (path, ln))
+        if "#" in t:
+            file_part, seg_part = t.split("#", 1)
+        else:
+            file_part, seg_part = t, None
+        file_part = file_part.strip()
+        seg_part = None if seg_part is None else seg_part.strip()
+        if not file_part:
+            raise ParseError(
+                "%s:%d  [E_AFTER_SYNTAX] --@after 目标缺少文件名：%s"
+                % (path, ln, t))
+        if file_part[0] in ("/", "\\") or (
+                len(file_part) > 1 and file_part[1] == ":"):
+            raise ParseError(
+                "%s:%d  [E_AFTER_OUTSIDE] --@after 目标必须是工程内相对路径：%s"
+                % (path, ln, file_part))
+        if re.search(r"\s", file_part):
+            raise ParseError(
+                "%s:%d  [E_AFTER_SYNTAX] --@after 文件名不得含空格：%s"
+                % (path, ln, t))
+        segs = []
+        if seg_part is not None:
+            if not seg_part:
+                raise ParseError(
+                    "%s:%d  [E_AFTER_SYNTAX] --@after `#` 后缺少段引用：%s"
+                    % (path, ln, t))
+            if seg_part.startswith("["):
+                if not seg_part.endswith("]"):
+                    raise ParseError(
+                        "%s:%d  [E_AFTER_SYNTAX] --@after 段列表必须以 `]` 结束：%s"
+                        % (path, ln, t))
+                for item in seg_part[1:-1].split(","):
+                    it = item.strip()
+                    if not it:
+                        raise ParseError(
+                            "%s:%d  [E_AFTER_SYNTAX] --@after 段列表有空元素：%s"
+                            % (path, ln, t))
+                    _check_seg_ref(it, ln, path, t)
+                    segs.append(it)
+            else:
+                _check_seg_ref(seg_part, ln, path, t)
+                segs.append(seg_part)
+        out.append({"file": file_part, "segs": segs})
+    seen = set()
+    uniq = []
+    for d in out:
+        key = (d["file"], tuple(d["segs"]))
+        if key in seen:
+            continue
+        seen.add(key)
+        uniq.append(d)
+    return uniq
 
 
 class _BlockMark(object):
@@ -167,7 +280,8 @@ def compile_text(text, path="<text>"):
     stack = []                 # [(container_list, kind, obj)]
     var_defs = []
 
-    pending = {"check": None, "name": None, "save": None, "block": None}
+    pending = {"check": None, "name": None, "save": None, "block": None,
+               "after": None}
     buf = []
     buf_line = 0
 
@@ -189,6 +303,7 @@ def compile_text(text, path="<text>"):
             seg.name = pending["name"]
             seg.save = pending["save"]
             seg.is_block = bool(pending.get("block"))
+            seg.afters = pending["after"] or []
             seg.loops = [(o.name, o.var) for (_, k, o) in stack if k == "loop"]
             stack[-1][0].append(seg) if stack else root.append(seg)
         buf = []
@@ -197,6 +312,7 @@ def compile_text(text, path="<text>"):
         pending["name"] = None
         pending["save"] = None
         pending["block"] = None
+        pending["after"] = None
 
     def cur_container():
         return stack[-1][0] if stack else root
@@ -395,6 +511,19 @@ def compile_text(text, path="<text>"):
             if not _NAME.match(rest):
                 err("@sql 需要合法名字：%s" % rest, ln)
             pending["name"] = rest
+            i += 1
+            continue
+
+        if name == "after":
+            deps = _parse_after(rest, ln, path)
+            cur = pending["after"] or []
+            have = set((d["file"], tuple(d["segs"])) for d in cur)
+            for d in deps:
+                key = (d["file"], tuple(d["segs"]))
+                if key not in have:
+                    have.add(key)
+                    cur.append(d)
+            pending["after"] = cur
             i += 1
             continue
 
