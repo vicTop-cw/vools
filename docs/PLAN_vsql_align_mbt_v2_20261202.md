@@ -89,6 +89,13 @@
 
 ### P2 IR 追加（plan.json 仍 v1）
 
+> **状态：已完成（2026-12-02）**。实测：新增用例（含 P2 三格）**35/35**；包内树 `vools/tests/sql` = **169 例 / 2 失败**
+> （均为 §9-D1 基线既有 Clip 侧 parity）；根树 `tests/sql` = 203 例 / 0 失败。
+> 实施要点：`vars.dialect/run_form`；段级 `kind="block"` + `transforms`/`sinks`/`dialect`/`after`；loop `mode`（字面量 ≤100 → static，其余 dynamic）。
+> 4 份 check-align 金样按测试同口径（`sort_keys`）重生成，**键级差异复核 = 每份仅 +4 追加键**（无改值/无缺键）。
+> `lineage` 按 §S12 **仅预留不产出**（待 vsql-mbt T0r7 定稿）。
+> 过程中自造缺陷一处并已修：重写段字典时漏掉 `"line": n.line`（round-trip 行号归 0），由 `test_plan` round-trip 照出。
+
 - **S10** `VarDef` 追加 `dialect` / `run_form`（旧键 `pg`/`expr` 保留输出，读取侧两者都认）。
 - **S11** `Node` 追加：`kind="block"`、段级 `transform/sink/dialect`、`loops.mode`、`after`。
 - **S12** `lineage` 预留键（空占位，待 mbt T0r7 定稿）。
