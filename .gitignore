@@ -176,3 +176,16 @@ rhop/err.txt
 # ===== fist 私有侧（机器独有，见 fist-mbt/plan/ 规范）=====
 /.fist-mbt/
 fist-mbt/.fist-mbt/
+
+# ===== fist 私有侧（续，2026-12-02）=====
+# fist-mbt/ 下的计划与报告是 tracked 的协作产物；仅忽略其运行期废料。
+fist-mbt/tmp/
+fist-mbt/server.log
+
+# ===== AI 工具私有记忆（2026-12-02 根落点）=====
+# 历史约定：AI 辅助工具目录整合到根 `.AI/`（tracked）。新出现的根级私有落点
+# 若只是本机记忆/缓存，忽略之；确需共享再按 .AI/ 体例迁入。
+/.atomcode/
+
+# ===== 打包产物目录（含 *.egg-info/ 与 build/lib，由打包步骤生成）=====
+/packages/
