@@ -111,7 +111,12 @@ class VsqlSqlEmitter(SqlEmitter):
         cte = (ir.get("cte") or "").strip()
         sel = (ir.get("select") or "").strip()
         if not sel:
-            return ir.get("text") or (prefix + " " + cte).strip()
+            return self._emit_text(ir.get("text") or (prefix + " " + cte).strip())
+        # IR 节点的 insert 也必须展开序数：否则 Oracle 等不接受 group by 1 的
+        # 方言拿到未展开 SQL；expand_ordinals 幂等，二次 emit 结果稳定。
+        sel = self._emit_text(sel)
+        if cte:
+            cte = self._emit_text(cte)
         return self._insert_order(prefix, cte, sel)
 
     def _insert_order(self, prefix, cte, sel):
@@ -195,8 +200,12 @@ def supports_table_show(dialect, feature):
 
 
 def emit_statement(text_or_ir, dialect=None):
-    """便捷入口：按方言发射语句（含序数展开），未知方言走默认发射器。"""
-    emitter = get_emitter(dialect) if dialect else get_emitter()
+    """便捷入口：按方言发射语句（含序数展开）。
+
+    方言名大小写不敏感（与 supports_table_show 一致）；未知方言 fail-fast
+    抛 UnknownEmitterError（对齐 core/decorators.py BUG-462 口径）。
+    """
+    emitter = get_emitter(str(dialect).lower()) if dialect else get_emitter()
     return emitter.emit_node(text_or_ir)
 
 

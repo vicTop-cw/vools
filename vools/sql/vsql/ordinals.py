@@ -166,6 +166,16 @@ def strip_alias(item, allow_implicit=True):
             quote = ch
             i += 1
             continue
+        # 注释里的 `as` 不算别名（-- as y 曾导致 ORDER BY 被吞进注释）。
+        # 与 _split_top 同口径：跳过注释体，但保留原文（s[:i] 仍含注释）。
+        if s.startswith("--", i):
+            j = s.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        if s.startswith("/*", i):
+            j = s.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+            continue
         if ch == "(":
             depth += 1
             i += 1
@@ -178,12 +188,32 @@ def strip_alias(item, allow_implicit=True):
                 (i == 0 or not (s[i - 1].isalnum() or s[i - 1] == "_")) and \
                 (i + 2 == n or not (s[i + 2].isalnum() or s[i + 2] == "_")):
             tail = s[i + 2:].strip()
-            if re.match(r"^[_A-Za-z][\w]*$", tail):
+            # 别名支持裸标识符与带引号形式（"x" / `x` / [x]），否则
+            # `a as "my col"` 会把别名本体带进 GROUP BY，Oracle 等方言拒绝。
+            if re.match(r'^(?:[_A-Za-z][\w]*|"[^"]*"|`[^`]*`|\[[^\]]*\])$', tail):
                 return s[:i].strip()
         i += 1
-    # 隐式别名：尾部标识符（排除 SQL 关键字与运算符收尾）
+    # 隐式别名：尾部标识符（排除 SQL 关键字与运算符收尾）。
+    # 先把注释内容遮成等长空格（保留索引），避免把 `-- as y` 里的 y 当别名。
     if allow_implicit:
-        m = re.search(r"(?:^|\s)([A-Za-z_][\w]*)\s*$", s)
+        masked = list(s)
+        j = 0
+        while j < len(s):
+            if s.startswith("--", j):
+                k = s.find("\n", j)
+                k = len(s) if k < 0 else k
+                for p in range(j, k):
+                    masked[p] = " "
+                j = k
+            elif s.startswith("/*", j):
+                k = s.find("*/", j + 2)
+                k = len(s) if k < 0 else k + 2
+                for p in range(j, k):
+                    masked[p] = " "
+                j = k
+            else:
+                j += 1
+        m = re.search(r"(?:^|\s)([A-Za-z_][\w]*)\s*$", "".join(masked))
         if m and m.group(1).lower() not in _SQL_WORDS:
             head = s[:m.start(1)].rstrip()
             if head and not head.endswith((".", "+", "-", "*", "/", ",",

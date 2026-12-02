@@ -36,6 +36,7 @@
 | `line` | int | 是 | 源文件行号（1 起） |
 | `pg` | bool | 是 | `@run_pg`（走 vPg）标记 |
 | `expr` | bool | 是 | `@run` 的 SQL 是否为表达式（需 eval） |
+| `mapping` | object | 否 | `<~` 文件变量的占位符映射 `{名字: 替换文本}`。**2026-11-30 追加可选键**：缺字段 = 无映射（旧 plan 兼容）；值均为 string |
 
 ## Node 对象（kind 判别）
 

@@ -39,6 +39,8 @@ def job_to_plan(job):
             {
                 "name": v.name, "kind": v.kind, "value": v.value,
                 "line": v.line, "pg": bool(v.pg), "expr": bool(v.expr),
+                # v1 追加可选字段：<~ 文件占位符映射。缺字段 = 无映射（旧 plan 兼容）。
+                "mapping": dict(v.mapping or {}),
             }
             for v in job.var_defs
         ],
@@ -61,7 +63,8 @@ def plan_to_job(plan):
     for v in plan["vars"]:
         var_defs.append(VarDef(
             v["name"], v["kind"], v["value"], v.get("line", 0),
-            pg=bool(v.get("pg", False)), expr=bool(v.get("expr", False))))
+            pg=bool(v.get("pg", False)), expr=bool(v.get("expr", False)),
+            mapping=dict(v.get("mapping") or {})))
 
     nodes = _nodes_from_plan(plan["nodes"])
     job = Job(plan["src"], plan.get("base_dir") or "", var_defs, nodes)

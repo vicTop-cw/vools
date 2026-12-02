@@ -244,15 +244,32 @@ class TaskQueue(object):
             cur.close()
 
     def reclaim_stale(self, run_key, stale_min):
-        """RUNNING 超过 N 分钟无心跳 → 回 PENDING（engine 崩溃兜底）。"""
+        """RUNNING 超过 N 分钟无心跳 → 崩溃兜底回收。
+
+        回收时同样计入 retry_count：未耗尽 → 回 PENDING 重试；已耗尽 → 直接
+        FAILED。否则稳定打死 worker 的任务（永远走不到 done）会被无限回收，
+        pending_count 始终 > 0，批次无法收敛。
+        """
         cur = self.conn.cursor()
         try:
+            stale_where = (
+                " where run_key=%s and state='RUNNING' "
+                "and coalesce(lock_time, start_time) < now() - interval '1 minute' * %s")
+            # 重试已耗尽：置 FAILED，批次得以收敛
             cur.execute(
-                "update " + self.tasks + " set state='PENDING', engine_id=null, lock_time=null "
-                "where run_key=%s and state='RUNNING' "
-                "and coalesce(lock_time, start_time) < now() - interval '1 minute' * %s",
+                "update " + self.tasks + " set state='FAILED', end_time=now(), "
+                "engine_id=null, lock_time=null, "
+                "last_error='worker 无心跳且重试已耗尽'" + stale_where +
+                " and coalesce(retry_count,0) >= coalesce(max_retries,1)",
                 (run_key, stale_min))
-            n = cur.rowcount
+            exhausted = cur.rowcount
+            # 尚可重试：回 PENDING 并计数 +1（与 done 的重试口径一致）
+            cur.execute(
+                "update " + self.tasks + " set state='PENDING', engine_id=null, "
+                "lock_time=null, retry_count=coalesce(retry_count,0)+1" + stale_where +
+                " and coalesce(retry_count,0) < coalesce(max_retries,1)",
+                (run_key, stale_min))
+            n = cur.rowcount + exhausted
             self.conn.commit()
             return n
         finally:
@@ -446,11 +463,12 @@ def run_parallel(job, rt, run_key, engine_id, ctx=None, check=False, dry_run=Fal
 
         s = q.summary(run_key)
         log("批次收尾：%s" % ", ".join(["%s=%s" % (k, v) for k, v in sorted(s.items())]))
-        fails = q.failures(run_key)
+        fails = q.failures(run_key)   # 默认只取前 10 条明细，仅用于日志展示
         for name, err in fails:
             log("失败明细 %s：%s" % (name, err.replace("\n", " ")[:200]))
+        # 失败总数取自 summary 全量计数，不能用 len(fails)（会被 limit=10 截断）
         return {"run_key": run_key, "items": len(groups), "states": s,
-                "failed": len(fails)}
+                "failed": s.get("FAILED", 0)}
     finally:
         q.close()
 

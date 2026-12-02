@@ -481,7 +481,9 @@ def _parse_check(rest, path, ln):
                 o["result"] = v.lower() not in ("0", "false", "no", "off", "skip")
             elif k in ("rule", "tb", "table", "part", "fixed", "metric",
                        "col", "op", "thr"):
-                o["table" if k == "table" else k] = v
+                # `table=` 与 `tb=` 同义：归一到 tb，否则下游（_tb_check /
+                # check_inline）只读 tb，table= 会静默走成 depgate 分支。
+                o["tb" if k == "table" else k] = v
             else:
                 raise ParseError("%s:%d  @check 不认识的参数：%s" % (path, ln, tok))
         elif tok:
@@ -508,7 +510,10 @@ class Job(object):
         self.var_defs = var_defs
         self.nodes = nodes
         self.source = ""        # 模板原文（run_key 用；compile_text 会回填）
-        self._lazy = set()      # <~ 文件变量：延迟到段渲染时再注入（循环变量可见）
+        # <~ 文件变量：延迟到段渲染时再注入（循环变量可见）。
+        # 编译期即可从 var_defs 推导：外部传 ctx（parallel.run_parallel）时不会
+        # 调 eval_vars，若只在 eval_vars 里填，_lazy 会保持空集导致占位符残留。
+        self._lazy = set(v.name for v in var_defs if v.kind == "file")
 
     # ---------- 编译期校验 ----------
 

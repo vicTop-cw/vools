@@ -236,6 +236,50 @@ class TestG5SeqBackfill(object):
         with pytest.raises(RuntimeError, match="4 个分组失败"):
             run_backfill(tpl, "20260101", "20260104", loop_var="d", log=_noop)
 
+    def test_infer_loop_var_without_loop_var_arg(self, tmp_path, monkeypatch):
+        """修复：省略 loop_var 时应取最外层普通 @loop，不能用 parallel_loop() 推断。"""
+        tpl = self._tpl(tmp_path, "select '${d}' as day;")
+        monkeypatch.setattr(parallel_mod, "_psycopg2", None)
+        monkeypatch.delenv("TOTAL_WORKERS", raising=False)
+        monkeypatch.delenv("WORKER_INDEX", raising=False)
+        captured = []
+        monkeypatch.setattr(Runtime, "run_statement",
+                            lambda self, sql, row_expect=None: captured.append(sql))
+        r = run_backfill(tpl, "20260101", "20260104", log=_noop)
+        assert r["items"] == 4
+        assert all(any(day in s for s in captured)
+                   for day in ("20260101", "20260102", "20260103", "20260104"))
+        assert not any("placeholder" in s for s in captured)
+
+    def test_custom_loop_sep(self, tmp_path, monkeypatch):
+        """修复：逐日值按 @loop 声明的分隔符拼接，硬编码逗号会让整串变单日。"""
+        p = tmp_path / "bf_sep.vsql"
+        p.write_text("--@var {\nd <- 'placeholder';\n}\n"
+                     "--@loop day_loop(d, '|') {\nselect '${d}' as day;\n}\n",
+                     encoding="utf-8")
+        monkeypatch.setattr(parallel_mod, "_psycopg2", None)
+        monkeypatch.delenv("TOTAL_WORKERS", raising=False)
+        monkeypatch.delenv("WORKER_INDEX", raising=False)
+        captured = []
+        monkeypatch.setattr(Runtime, "run_statement",
+                            lambda self, sql, row_expect=None: captured.append(sql))
+        r = run_backfill(str(p), "20260101", "20260104", loop_var="d", log=_noop)
+        assert r["items"] == 4
+        assert sorted(captured) == sorted(
+            ["select '20260101' as day", "select '20260102' as day",
+             "select '20260103' as day", "select '20260104' as day"])
+
+    def test_missing_loop_and_bad_var_raise(self, tmp_path, monkeypatch):
+        """修复：无 @loop 或指定不存在的 loop_var 时应明确报错，不静默空跑。"""
+        monkeypatch.setattr(parallel_mod, "_psycopg2", None)
+        plain = tmp_path / "plain.vsql"
+        plain.write_text("select 1;\n", encoding="utf-8")
+        with pytest.raises(RuntimeError, match="没有 @loop"):
+            run_backfill(str(plain), "20260101", "20260104", log=_noop)
+        tpl = self._tpl(tmp_path, "select 1;")
+        with pytest.raises(RuntimeError, match="不存在"):
+            run_backfill(tpl, "20260101", "20260104", loop_var="nope", log=_noop)
+
 
 # ---------------------------------------------------------------- G6
 

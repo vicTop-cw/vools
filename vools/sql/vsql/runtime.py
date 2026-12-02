@@ -83,6 +83,9 @@ _ALIAS_STOP = set([
 
 _INSERT_TGT = re.compile(
     r"\binsert\s+(?:overwrite|into)\s+(?:table\s+)?([A-Za-z_][\w.]*)\b", re.I)
+# create table [if not exists] T：输出表不应算依赖（新建表任务里依赖检查会误判）
+_CREATE_TGT = re.compile(
+    r"\bcreate\s+table\s+(?:if\s+not\s+exists\s+)?([A-Za-z_][\w.]*)\b", re.I)
 
 # @var 表达式可用的 Python 内置（模板是内部可信文件，放开常用只读内置）
 _SAFE_BUILTINS = {
@@ -154,6 +157,8 @@ def deps_of(sql):
 
     targets = set()
     for m in _INSERT_TGT.finditer(text):
+        targets.add(m.group(1).lower())
+    for m in _CREATE_TGT.finditer(text):
         targets.add(m.group(1).lower())
 
     seen = []
@@ -279,6 +284,18 @@ _TABLE_RETURN_HDR = re.compile(
     r"^(show|describe|desc|values|explain)\b", re.I)
 
 
+def _has_static_part(part_text):
+    """partition(...) 里是否含 `col=value` 静态分区项。"""
+    if not part_text:
+        return False
+    body = re.match(r"(?is)^partition\s*\((.*)\)\s*$", part_text.strip())
+    inner = body.group(1) if body else part_text
+    for x in inner.split(","):
+        if "=" in x:
+            return True
+    return False
+
+
 def _parse_part_cols(part_text):
     """从 `partition(ds, dt=...)` 或裸 `ds, dt` 提取分区列名；静态分区抛错。"""
     pcols = []
@@ -392,6 +409,24 @@ def _day_add(dt, n=0, fmt=None):
 
 class Runtime(object):
     """把 vsql 需要的外部能力收在一处，全部可注入以便单测。"""
+
+    # 裸表名（无库前缀）以这些前缀开头且走 @run 时自动切 vPg——对齐 Clip
+    # vsql_runtime.py:654-663：查 vic_* 等 PG 表忘写 @run_pg 时，vDF 在 Hive
+    # 里找不到同名表会挂住，自动识别避免阻塞。
+    _PG_PREFIXES = ("vic_",)
+
+    @classmethod
+    def _looks_pg(cls, sql):
+        """SQL 中 FROM/JOIN 后裸表名（无 '.'）以 PG 前缀开头 -> 走 vPg。"""
+        try:
+            for m in re.finditer(r"\b(?:from|join)\s+([A-Za-z_][\w]*)\b",
+                                 sql, re.IGNORECASE):
+                t = m.group(1)
+                if "." not in t and t.lower().startswith(cls._PG_PREFIXES):
+                    return True
+        except Exception:
+            pass
+        return False
 
     def __init__(self, vdf=None, vpg=None, get_months=None, get_days=None,
                  get_weeks=None, get_modify_times=None, formatter=None,
@@ -570,6 +605,10 @@ class Runtime(object):
 
         m = _INSERT_HDR.match(head)
         if m:
+            # 静态分区 insert（partition(ds='...')）交给 Spark 原生执行，
+            # 不走 vDF 动态写入；对齐 Clip 在 insert 分支放行、仅 create 拒绝。
+            if _has_static_part(m.group("part")):
+                return self.run_sql(head)
             target = m.group("target")
             pcols = _parse_part_cols(m.group("part"))
             rest = head[m.end():].lstrip()
@@ -714,6 +753,9 @@ class Runtime(object):
         raise RunShapeError("无法识别的查询结果类型：%s" % type(obj).__name__)
 
     def _exec_query(self, sql, vpg=False):
+        if not vpg and self._looks_pg(sql):
+            vpg = True
+            self.log("[auto] 检测到裸 vic_ 表名，自动切 vPg（等价 @run_pg）")
         fn = self._vpg if vpg else self.vdf()
         if fn is None:
             raise RuntimeError("vPg 不可用：请在 p3/vools 环境运行，或注入 Runtime(vpg=...)")
@@ -808,13 +850,19 @@ class Runtime(object):
     def formatter(self, text, ctx):
         if self._formatter is not None:
             return self._formatter(text, dict(ctx))
+        kw = dict(ctx)
+        # formatEx 以 run_date 为日期基准（{run_date+1} / {run_month-1&1} 等）；
+        # 显式注入本次运行日，避免落到 vools 全局 vicrun_date（回溯/本地 emit 错位）。
+        # 对齐 Clip vsql_runtime.py:770-771。
+        if self.run_date and not kw.get("run_date"):
+            kw["run_date"] = self.run_date
         try:
             from vools import vicText
-            return vicText(text).formatEx(**dict(ctx))
+            return vicText(text).formatEx(**kw)
         except Exception:
             # 兜底：只替换 {name}，不递归
             return re.sub(r"\{([A-Za-z_]\w*)\}",
-                          lambda m: str(ctx.get(m.group(1), m.group(0))), text)
+                          lambda m: str(kw.get(m.group(1), m.group(0))), text)
 
     @staticmethod
     def refs_of(text):
@@ -1054,8 +1102,13 @@ def _load_vools(name, *cands):
 
 def default_runtime(run_date=None, log=None, extra_ns=None):
     """按 p3/vools 现状装配；缺什么就留 None（用到时给明确报错）。"""
-    vdf = _load_vools("vDF", "vools")
-    vpg = _load_vools("vPg", "vools")
+    # 2026-11-30 W2：库栈下 vDF/vPg 落在独立分发 pyk 的 vools.pyk.df，
+    # 顶层 vools 命名空间没有回填（patch.py 不注入）。候选顺序先 monolith vools
+    # （p3 平台优先，语义不变），再 vools.pyk.df（库栈 + pyk）。
+    # 未装 pyk 时 __import__ 抛 ImportError 被 _load_vools 吞掉，vdf 仍为 None，
+    # 纯编译路径行为不变。
+    vdf = _load_vools("vDF", "vools", "vools.pyk.df")
+    vpg = _load_vools("vPg", "vools", "vools.pyk.df")
     gm = _load_vools("get_months", "vools", "vdate", "vools.vdate")
     gd = _load_vools("get_days", "vools", "vdate", "vools.vdate")
     gw = _load_vools("get_weeks", "vools", "vdate", "vools.vdate")
