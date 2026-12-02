@@ -8,6 +8,22 @@
 
 ## [Unreleased]
 
+### ✅ 2026-12-02：阶段 1 观察窗证据包补齐（12-07 裁决前置弹药）
+
+- **run 全链路首度实跑通关**（此前复验只到 build_index 层）：`actus run actus.wordcount`
+  （兄弟仓 sandbox exec 动作，按 id 索引解析）——状态机走满 pending→validating→running，
+  `status=ok` / 内置样例 words=9 精确命中 / 沙箱隔离生效 / security 扫描 safe 零敏感发现 /
+  **omega gate 6/6 pass 100%**；回执落兄弟仓 `_meta/runs/20261202-b912ea.json` 留证据链。
+- **凭据治理抽查（出口条件之三）**：①硬编码凭据静态门禁（check_secrets_hardcode）
+  经 118 included 动作 invalid=0 全过；②文件层 grep 实证 **20 个凭据敏感动作族
+  （jump 全系 6 个 / cloud_aliyun / cloud_github / ok.write / groq / yanzi.query /
+  loop_prompt 等）cfg 带 `secrets` env 注入声明**；③运行时三层取值链实证
+  （git.ops：params 优先 → GITHUB_TOKEN/GITCODE_TOKEN 环境注入 → 缺失优雅报错）。
+  注意：索引 entry 序列化不含 secrets 字段，凭据覆盖率必须在文件层取证
+  （索引层统计会得假阴性 0）。
+- 观察窗两个复验锚点（11-23 / 12-02，121 entries / included 118 / excluded 3 /
+  valid 121 / invalid 0 逐项一致）已于同日早前回写 `future_plan.txt` §4。
+
 ### ✅ 2026-12-02：修复 scaffold output_dir 缺省分支的 ACTUS_REPO_ROOT 漂移
 
 - `scaffold.scaffold_action` 的 `output_dir` 缺省分支此前只认显式 `repo_root`
