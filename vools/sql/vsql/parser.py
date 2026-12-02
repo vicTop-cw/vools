@@ -94,6 +94,11 @@ class Segment(object):
         # v2：`--@after` 文件级依赖（吸附紧随段，堆叠去重）。解析层只做结构化，
         # 跨文件解析与建图属工程级切片；plan.json 暂不序列化（S11）→ plan v1 零漂移。
         self.afters = []
+        # v2：`--@transform` / `--@sink` / `--@dialect` 段修饰（只结构化与校验；
+        # 不导入函数、不连库、不写文件）。plan.json 追加键见 S11。
+        self.transforms = []      # [spec 原文]，按声明顺序（可链式多次）
+        self.sinks = []           # [spec 原文]，多出口
+        self.dialect = None       # 归一后的方言名或 None
 
     def loop_display(self, vals):
         """{'DSS': '202601'} -> {'mon_loop': '202601'}（按 loop 名展示/命名）。"""
@@ -231,6 +236,123 @@ def _parse_after(rest, ln, path):
     return uniq
 
 
+_SINK_ENDPOINTS = ("hive", "pg", "mail", "parquet")
+_SINK_MODES = ("overwrite", "append")
+_SINK_ALGOS = ("lzma", "gzip", "bz2")
+_TRANSFORM_PY = re.compile(
+    r"^py:([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\.([A-Za-z_]\w*)$")
+_DIALECT_ALIAS = {"sparksql": "spark", "postgres": "pg", "postgresql": "pg"}
+_DIALECTS = ("spark", "pg", "sqlite", "mysql", "oracle")
+
+
+def _parse_transform_spec(spec, ln, path):
+    """`--@transform`（v2，对齐 vsql-mbt / PLAN_SYNC_SINK_TRANSFORM_DIALECT）。
+
+    形态 A：`py:<module>.<func>`；形态 B：`col=<name> [type=<dtype> | as=<new>]`。
+    只做形态校验，**不导入、不执行**（本仓红线：静态层）。
+    """
+    s = spec.strip()
+    if not s:
+        raise ParseError("%s:%d  [E_TRANSFORM_EMPTY] --@transform 需要 spec"
+                         % (path, ln))
+    if s.startswith("py:"):
+        if not _TRANSFORM_PY.match(s):
+            raise ParseError(
+                "%s:%d  [E_TRANSFORM_VALUE] py: 后应为 <module>.<func>（非空标识符链）：%s"
+                % (path, ln, s))
+        return s
+    kv = {}
+    for tok in s.split():
+        if "=" not in tok:
+            raise ParseError(
+                "%s:%d  [E_TRANSFORM_PARAM] --@transform 只支持 `py:...` 或 k=v：%s"
+                % (path, ln, s))
+        k, _, v = tok.partition("=")
+        k = k.strip().lower()
+        v = v.strip()
+        if k not in ("col", "type", "as"):
+            raise ParseError(
+                "%s:%d  [E_TRANSFORM_PARAM] --@transform 未知键：%s" % (path, ln, k))
+        if not v:
+            raise ParseError(
+                "%s:%d  [E_TRANSFORM_VALUE] --@transform 键 %s 缺值" % (path, ln, k))
+        kv[k] = v
+    if "col" not in kv:
+        raise ParseError(
+            "%s:%d  [E_TRANSFORM_VALUE] --@transform 形态 B 需要 col=" % (path, ln))
+    if "type" in kv and "as" in kv:
+        raise ParseError(
+            "%s:%d  [E_TRANSFORM_PARAM] --@transform 的 type 与 as 互斥" % (path, ln))
+    return s
+
+
+def _parse_sink_spec(spec, ln, path):
+    """`--@sink`（v2）：`<endpoint>:<target> [k=v ...]`；只校验，不连库不写文件。"""
+    s = spec.strip()
+    if not s:
+        raise ParseError("%s:%d  [E_SINK_EMPTY] --@sink 需要 `<endpoint>:<target>`"
+                         % (path, ln))
+    if ":" not in s:
+        raise ParseError(
+            "%s:%d  [E_SINK_UNKNOWN] --@sink 需 `<endpoint>:<target>`：%s" % (path, ln, s))
+    endpoint, _, rest = s.partition(":")
+    endpoint = endpoint.strip().lower()
+    if endpoint not in _SINK_ENDPOINTS:
+        raise ParseError(
+            "%s:%d  [E_SINK_UNKNOWN] --@sink 未知端点：%s（合法：%s）"
+            % (path, ln, endpoint, "|".join(_SINK_ENDPOINTS)))
+    parts = rest.strip().split()
+    if not parts or not parts[0]:
+        raise ParseError(
+            "%s:%d  [E_SINK_VALUE] --@sink 缺少 target：%s" % (path, ln, s))
+    kv = {}
+    for tok in parts[1:]:
+        if "=" not in tok:
+            raise ParseError(
+                "%s:%d  [E_SINK_PARAM] --@sink 参数须为 k=v：%s" % (path, ln, tok))
+        k, _, v = tok.partition("=")
+        k = k.strip().lower()
+        v = v.strip()
+        if k == "mode":
+            if v not in _SINK_MODES:
+                raise ParseError(
+                    "%s:%d  [E_SINK_MODE] mode 必须是 overwrite|append：%s" % (path, ln, v))
+        elif k == "algo":
+            if v not in _SINK_ALGOS:
+                raise ParseError(
+                    "%s:%d  [E_SINK_MODE] algo 必须是 lzma|gzip|bz2：%s" % (path, ln, v))
+        elif k == "name":
+            if not v:
+                raise ParseError(
+                    "%s:%d  [E_SINK_VALUE] name 不能为空：%s" % (path, ln, s))
+        else:
+            raise ParseError(
+                "%s:%d  [E_SINK_PARAM] --@sink 未知键：%s" % (path, ln, k))
+        kv[k] = v
+    allowed = {"hive": ("mode",), "pg": ("mode",), "mail": ("algo", "name"),
+               "parquet": ()}[endpoint]
+    extra = set(kv) - set(allowed)
+    if extra:
+        raise ParseError(
+            "%s:%d  [E_SINK_PARAM] %s 不允许多余参数：%s"
+            % (path, ln, endpoint, ",".join(sorted(extra))))
+    return s
+
+
+def _parse_dialect_spec(name, ln, path):
+    """`--@dialect`（v2）：归一别名并校验合法集；不做可用性判断。"""
+    n = name.strip().lower()
+    if not n or not re.match(r"^[A-Za-z_]\w*$", n):
+        raise ParseError(
+            "%s:%d  [E_DIALECT_SYNTAX] --@dialect 需要单个标识符：%s" % (path, ln, name))
+    n = _DIALECT_ALIAS.get(n, n)
+    if n not in _DIALECTS:
+        raise ParseError(
+            "%s:%d  [E_DIALECT_UNKNOWN] 未知方言：%s（合法：%s）"
+            % (path, ln, name, "|".join(_DIALECTS)))
+    return n
+
+
 class _BlockMark(object):
     """`@block` 的栈标记（v2）：只用于跟踪块深度与报错行号。
 
@@ -281,7 +403,8 @@ def compile_text(text, path="<text>"):
     var_defs = []
 
     pending = {"check": None, "name": None, "save": None, "block": None,
-               "after": None}
+               "after": None, "transforms": None, "sinks": None,
+               "dialect": None}
     buf = []
     buf_line = 0
 
@@ -304,6 +427,9 @@ def compile_text(text, path="<text>"):
             seg.save = pending["save"]
             seg.is_block = bool(pending.get("block"))
             seg.afters = pending["after"] or []
+            seg.transforms = pending["transforms"] or []
+            seg.sinks = pending["sinks"] or []
+            seg.dialect = pending["dialect"]
             seg.loops = [(o.name, o.var) for (_, k, o) in stack if k == "loop"]
             stack[-1][0].append(seg) if stack else root.append(seg)
         buf = []
@@ -313,6 +439,9 @@ def compile_text(text, path="<text>"):
         pending["save"] = None
         pending["block"] = None
         pending["after"] = None
+        pending["transforms"] = None
+        pending["sinks"] = None
+        pending["dialect"] = None
 
     def cur_container():
         return stack[-1][0] if stack else root
@@ -527,6 +656,28 @@ def compile_text(text, path="<text>"):
             i += 1
             continue
 
+        # v2 段修饰（对齐 vsql-mbt / PLAN_SYNC_SINK_TRANSFORM_DIALECT）：
+        # @transform 可链式多次；@sink 多出口；@dialect 段内重复视为错误。
+        if name == "transform":
+            spec = _parse_transform_spec(rest, ln, path)
+            pending["transforms"] = (pending["transforms"] or []) + [spec]
+            i += 1
+            continue
+
+        if name == "sink":
+            spec = _parse_sink_spec(rest, ln, path)
+            pending["sinks"] = (pending["sinks"] or []) + [spec]
+            i += 1
+            continue
+
+        if name == "dialect":
+            d = _parse_dialect_spec(rest, ln, path)
+            if pending["dialect"] is not None:
+                err("[E_DIALECT_DUP] 段内 --@dialect 重复（后写覆盖视为错误）", ln)
+            pending["dialect"] = d
+            i += 1
+            continue
+
         if name == "save":
             m = re.match(r"^dir\s*:\s*'([^']*)'$", rest)
             if m:
@@ -557,10 +708,21 @@ def compile_text(text, path="<text>"):
             i += 1
             continue
 
+        # v2（PLAN_SYNC_SINK_TRANSFORM_DIALECT §3）：Clip 已删除 `--@etl`，本仓同样
+        # 不实现；历史语料出现时按未知注解**原样透传**（不报错、不进结构化字段）。
+        if name == "etl":
+            if not buf:
+                buf_line = ln
+            buf.append(raw)
+            i += 1
+            continue
+
         err("未知注解 @%s" % name, ln)
 
     if not has_sql(buf) and (
-            pending["check"] or pending["name"] or pending["save"]):
+            pending["check"] or pending["name"] or pending["save"]
+            or pending["transforms"] or pending["sinks"]
+            or pending["dialect"]):
         raise ParseError("%s:%d  文件结尾的修饰符没有作用到任何 SQL 段" % (path, n))
     flush()
     if stack:

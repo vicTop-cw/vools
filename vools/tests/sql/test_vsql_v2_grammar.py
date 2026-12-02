@@ -153,3 +153,71 @@ class TestS7After(object):
         for bad in ("--@after /abs/x.vsql\n", "--@after C:\\\\abs\\\\x.vsql\n"):
             with pytest.raises(ParseError):
                 _job(bad + "select 1;\n")
+
+
+# ------------------------------------------- S8 transform / sink / dialect
+
+class TestS8Transform(object):
+
+    def test_py_form(self):
+        job = _job("--@transform py:my.mod.func\nselect 1;\n")
+        assert job.nodes[0].transforms == ["py:my.mod.func"]
+
+    def test_col_type_and_col_as_forms(self):
+        job = _job("--@transform col=amt type=decimal(18,2)\n"
+                   "--@transform col=amt as=amount\n"
+                   "select 1;\n")
+        assert job.nodes[0].transforms == ["col=amt type=decimal(18,2)",
+                                          "col=amt as=amount"]
+
+    def test_invalid_forms(self):
+        for bad in ("--@transform\n", "--@transform py:bad\n",
+                    "--@transform col=amt type=x as=y\n",
+                    "--@transform foo=1\n", "--@transform type=x\n"):
+            with pytest.raises(ParseError):
+                _job(bad + "select 1;\n")
+
+
+class TestS8Sink(object):
+
+    def test_four_endpoints(self):
+        job = _job("--@sink hive:dwh.t1\n"
+                   "--@sink pg:t1 mode=overwrite\n"
+                   "--@sink mail:t1 algo=gzip name=f.csv\n"
+                   "--@sink parquet:/tmp/x\n"
+                   "select 1;\n")
+        assert len(job.nodes[0].sinks) == 4
+        assert job.nodes[0].sinks[1] == "pg:t1 mode=overwrite"
+
+    def test_invalid_sinks(self):
+        for bad in ("--@sink\n", "--@sink nope:t\n", "--@sink pg:t mode=upsert\n",
+                    "--@sink parquet:/tmp/x mode=append\n",
+                    "--@sink hive:dwh.t algo=gzip\n"):
+            with pytest.raises(ParseError):
+                _job(bad + "select 1;\n")
+
+
+class TestS8Dialect(object):
+
+    def test_alias_normalisation(self):
+        job = _job("--@dialect sparksql\nselect 1;\n--@dialect postgres\nselect 2;\n")
+        assert job.nodes[0].dialect == "spark"
+        assert job.nodes[1].dialect == "pg"
+
+    def test_unknown_and_duplicate(self):
+        with pytest.raises(ParseError):
+            _job("--@dialect sqlserver\nselect 1;\n")
+        with pytest.raises(ParseError):
+            _job("--@dialect spark\n--@dialect pg\nselect 1;\n")
+
+
+class TestS8EtlPassthrough(object):
+
+    def test_etl_is_passed_through_not_structured(self):
+        job = _job("--@etl something\nselect 1;\n")
+        assert len(job.nodes) == 1
+        assert "--@etl something" in job.nodes[0].text
+
+    def test_other_unknown_annotations_still_error(self):
+        with pytest.raises(ParseError):
+            _job("--@nope x\nselect 1;\n")
