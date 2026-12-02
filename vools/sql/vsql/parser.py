@@ -66,14 +66,20 @@ __all__ = [
 # ---------------------------------------------------------------- 模型
 
 class VarDef(object):
-    def __init__(self, name, kind, value, line, pg=False, expr=False, mapping=None):
+    def __init__(self, name, kind, value, line, pg=False, expr=False, mapping=None,
+                 dialect="", run_form=""):
         self.name = name
         self.kind = kind          # str / file / expr / run / run_file
         self.value = value
         self.line = line
-        self.pg = pg              # @run_pg
+        self.pg = pg              # @run_pg（兼容保留；等价 dialect == "pg"）
         self.expr = expr          # @run 的 SQL 是表达式（需 eval）
         self.mapping = mapping or {}   # <~ 文件占位符映射 {模板里的名字: 替换文本}
+        # v2（2026-12-02 对齐 vsql-mbt）：@run 家族方言与形态。
+        #   dialect  : sqlite | pg | mysql | oracle | spark | ""（配置默认）
+        #   run_form : "sql"（<-）| "file"（<~）| ""（非 run）
+        self.dialect = dialect
+        self.run_form = run_form
 
 
 class Segment(object):
@@ -545,7 +551,8 @@ def compile_text(text, path="<text>"):
                     continue
                 if lr.startswith("@") or lr.startswith("--"):
                     inner = _ann(lr)
-                    if inner and inner[0] in ("run", "run_pg"):
+                    if inner and (inner[0] == "run" or inner[0].startswith("run_")):
+                        # v2 家族：@run / @run_pg / @run_sqlite|mysql|oracle|spark
                         vd = _parse_var_line(lr, li, path)
                         var_defs.append(vd)
                     elif inner:
@@ -741,13 +748,25 @@ def _parse_var_line(s, ln, path):
         raw = raw[2:].lstrip()
     pg = False
     is_run = False
-    if raw.startswith("@run_pg"):
-        pg = True
-        is_run = True
-        raw = raw[7:].strip()
-    elif raw.startswith("@run"):
-        is_run = True
-        raw = raw[4:].strip()
+    run_dialect = ""           # v2：@run 家族方言（"" = 配置默认；pg 保留兼容）
+    if raw.startswith("@run"):
+        after_run = raw[4:].lstrip()
+        if after_run.startswith("_"):
+            # v2 家族：@run_sqlite / @run_pg / @run_mysql / @run_oracle / @run_spark
+            mtok = re.match(r"^_([A-Za-z_]\w*)", after_run)
+            suf = mtok.group(1).lower() if mtok else ""
+            if suf not in ("sqlite", "pg", "mysql", "oracle", "spark"):
+                raise ParseError(
+                    "%s:%d  [E_RUN_DIALECT] @run_ 后缀不是已知方言"
+                    "（sqlite|pg|mysql|oracle|spark）：_%s" % (path, ln, suf))
+            run_dialect = suf
+            pg = (suf == "pg")
+            is_run = True
+            raw = after_run[len(suf) + 1:].strip()
+        else:
+            # 裸 @run：走配置 dialects 默认方言（本仓无配置，执行期由调用方决定）
+            is_run = True
+            raw = after_run.strip()
     # v2 对齐（vsql-mbt）：行尾 `;` 可带可不带（现网两者皆有，放宽兼容）。
     if raw.endswith(";"):
         raw = raw[:-1].strip()
@@ -793,13 +812,16 @@ def _parse_var_line(s, ln, path):
             mapping[key] = sv
             rest = rest[m2.end():].strip()
         return VarDef(name, "run_file" if is_run else "file", p, ln, pg=pg,
-                      mapping=mapping)
+                      mapping=mapping, dialect=run_dialect,
+                      run_form=("file" if is_run else ""))
 
     p = _unquote(raw_val)
     if is_run:
         if p is not None:
-            return VarDef(name, "run", p, ln, pg=pg)
-        return VarDef(name, "run", raw_val, ln, pg=pg, expr=True)
+            return VarDef(name, "run", p, ln, pg=pg, dialect=run_dialect,
+                          run_form="sql")
+        return VarDef(name, "run", raw_val, ln, pg=pg, expr=True,
+                      dialect=run_dialect, run_form="sql")
     if p is not None:
         return VarDef(name, "str", p, ln)
     return VarDef(name, "expr", raw_val, ln)

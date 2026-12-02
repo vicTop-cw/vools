@@ -221,3 +221,38 @@ class TestS8EtlPassthrough(object):
     def test_other_unknown_annotations_still_error(self):
         with pytest.raises(ParseError):
             _job("--@nope x\nselect 1;\n")
+
+
+# ---------------------------------------------------- S9 @run 家族方言化
+
+class TestS9RunFamily(object):
+
+    def test_five_dialects_and_bare_run(self):
+        job = _job("--@var {\n"
+                   "A <- 'x'\n"
+                   "--@run R0 <- 'select 1'\n"
+                   "--@run_sqlite R1 <- 'select 1'\n"
+                   "--@run_pg R2 <- 'select 1'\n"
+                   "--@run_mysql R3 <~ 'f.sql'\n"
+                   "--@run_oracle R4 <- 'select 1'\n"
+                   "--@run_spark R5 <- 'select 1'\n"
+                   "--}\nselect 1;\n")
+        by = dict((v.name, v) for v in job.var_defs)
+        assert by["R0"].dialect == "" and by["R0"].run_form == "sql"
+        assert by["R1"].dialect == "sqlite"
+        assert by["R2"].dialect == "pg" and by["R2"].pg is True
+        assert by["R3"].dialect == "mysql" and by["R3"].run_form == "file"
+        assert by["R4"].dialect == "oracle"
+        assert by["R5"].dialect == "spark"
+        assert by["A"].dialect == "" and by["A"].run_form == ""
+
+    def test_unknown_suffix_is_rejected(self):
+        with pytest.raises(ParseError):
+            _job("--@var {\n--@run_sqlserver X <- 'q'\n--}\nselect 1;\n")
+
+    def test_backward_compatible_fields(self):
+        """旧字段（kind=run_file / pg）保持不变，供既有消费者读取。"""
+        job = _job("--@var {\n--@run_pg A <~ 'f.sql'\n--}\nselect 1;\n")
+        v = job.var_defs[0]
+        assert v.kind == "run_file"
+        assert v.pg is True
