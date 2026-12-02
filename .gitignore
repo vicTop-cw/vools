@@ -189,3 +189,4 @@ fist-mbt/server.log
 
 # ===== 打包产物目录（含 *.egg-info/ 与 build/lib，由打包步骤生成）=====
 /packages/
+fist-mbt/memory/
