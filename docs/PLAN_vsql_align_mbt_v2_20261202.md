@@ -1,0 +1,153 @@
+# vools.sql.vsql 对齐 vsql-mbt v2 语法与能力 计划（2026-12-02）
+
+> **真源**（唯一）：`../vsql-mbt/PLAN_DAG_MODES_20261201.md`（v0.6，节点模型 / DAG 生成 / plan schema / 金样口径）
+> ＋ `../vsql-mbt/docs/GRAMMAR_NOTES.md`（现网兼容语义 + v2 差异 §D + 配置裁定 §E）
+> ＋ `../vsql-mbt/PLAN_SYNC_SINK_TRANSFORM_DIALECT_20261202.md`（`@transform` / `@sink` / `@dialect`）
+>
+> **本仓定位**：`vools/sql/vsql/` 是 **Python 侧参考实现**（parser / runtime / emitter / ordinals / plan / parallel）。
+> 三方分工：Clip = 生产执行实现；vsql-mbt = 编译前端 + jvm-runtime 载体；**本仓 = py 库参考实现**，三方互为 parity 校验。
+> 本文件只列本仓范围；语法定义**不在此复制**（防漂移）。
+>
+> **关联**：`PLAN_vsql_align_clip_20261129.md`（检查站对齐，已完成）；`PLAN_FOLDER_ORCH_20261201.md`（**需修正，见 §5-S2**）。
+
+---
+
+## 1. 目标
+
+把 `vools/sql/vsql/` 的**语法面与 IR** 对齐到 vsql-mbt **v2**（2026-12-01 冻结、2026-12-02 的 transform/sink/dialect 增量），
+并接入**跨实现一致性门禁**（以 vsql-mbt 金样为共享语料，双跑逐字节比对）。
+
+不动的：本仓独有能力（emitter 四方言 / ordinals 展开 / parallel 执行器 / `insert ... or create` / `WITH` 直通 / `saveAsTable` 兜底 / 表返回语句）**全部保留不回退**。
+
+---
+
+## 2. 现状快照（2026-12-02，实测）
+
+| 项 | 实况 | 证据 |
+|---|---|---|
+| 模块 | `errors.py` / `parser.py`(40KB) / `runtime.py`(46KB) / `emitter.py`(8KB) / `ordinals.py`(12KB) / `plan.py`(5.5KB) / `parallel.py`(22.5KB) | 目录清单 |
+| 注记分派 | `var` L217 / `loop` L269 / `sql` L307 / `save` L314 / `check` L329 / `depgate` L335 / `resgate` L339 | `parser.py` 行号 |
+| plan IR | **plan.json v1 定案**（`SCHEMA_VERSION = 1`，`plan.py` L23）；`VarDef.kind ∈ str/file/expr/run/run_file` + `pg` + `expr` + `mapping`；`Node.kind ∈ segment/loop` | `plan_schema.md`、`plan.py` |
+| 检查站 | `meta/assert/tb/result`（11-29 已对齐 Clip） | `plan_schema.md` §v1 兼容规则 |
+| 占位符 | runtime 已有 `$X`/`${X}` 归一 + `$$X`/`$${X}`/`$$`/`{{`/`}}` 掩码还原（L61/L183） | `runtime.py` |
+| 缺 | `@transform` / `@sink` / `@dialect` / `--@after` / `--@block` / `--}` / `@var` 块式 / `@run_<方言>` / `loops.mode` / `legacy` 检查模式 / 静态 lint 规则集 / 工程级 `project.py` | grep 分派无命中 |
+| **工作区** | **有在途未提交改动**：`vools/sql/vsql/{parser,plan,emitter,ordinals,parallel}.py` + `plan_schema.md` + `tests/sql/test_vsql_api_sync_g1_g7.py` + `pyproject.toml` ×2 + `.gitignore` | `git status --short` |
+| 共享语料 | `vools/tests/sql/golden/` **目录存在但无金样文件** | 目录清单 |
+
+---
+
+## 3. 差距矩阵（v2 能力 × 本仓）
+
+| # | v2 能力（vsql-mbt） | mbt 状态 | vools 现状 | 差距 | 优先级 |
+|---|---|---|---|---|---|
+| 1 | `@var` **块式** `--@var { NAME <- 'x' / <- expr / <~ 'p' [K="v"] --}`（置顶唯一、内联形态） | ✅ | ❌ 仅行式 | **新增** | P1 |
+| 2 | `--}` **统一终结符**（闭合 `@var{`/`@block`/`@loop`） | ✅ | ❌ 仅 `--@endloop` | 新增（保留 endloop 兼容） | P1 |
+| 3 | `--@block <名> { … --}`（原子段、可寻址） | ✅ | ❌ | 新增 | P1 |
+| 4 | `--@after <file>[#N / #[..] / #段名]`（堆叠去重、吸附紧随段） | ✅ | ❌ | 新增 | P1 |
+| 5 | `@transform` / `@sink` / `@dialect` 段修饰（校验不执行） | ✅（12-02） | ❌ | 新增（`--@etl` **不引入**） | P1 |
+| 6 | `@run` 家族：`@run` + `@run_sqlite/pg/mysql/oracle/spark`；IR 用 `dialect`+`run_form` | ✅ | ⚠️ `kind=run/run_file` + `pg` 布尔 | 扩字段（**旧键读取兼容**） | P1/P2 |
+| 7 | 检查站 `legacy` 模式（v0 `<target> <op> <expected>`） | ✅ | ❌ | 新增（+`W_CHECK_LEGACY`） | P3 |
+| 8 | `loops.mode = static|dynamic`（字面量 ≤100 static，超出/非字面量 dynamic） | ✅ | ❌ | 新增 | P2 |
+| 9 | 占位符转义 `$$`→`$` / `$${X}`→`${X}` / `{{X}}`→`{X}`（escape-wins） | ✅ | ⚠️ runtime 有掩码机制，**语义对齐待逐格核** | 对拍并补缺 | P3 |
+| 10 | plan.json **段级** `segments`（transform/sink/dialect）+ `kind=block` + `loops.mode` + `after` | ✅ | ❌ | 追加键（**不升 version**） | P2 |
+| 11 | 静态 lint 规则集：`E_ORDER_CONFLICT` / `W_UNCOVERED_DEP` / `E_SQL_DUP` / `E_LOOP_LIMIT` / `E_SAVE_NO_WRITE` / `E_PARALLEL_VAR` + severity 配置 | ✅ | ❌（本仓为执行器，无静态 lint 模块） | 新增 `lint.py` 或并入 parser 校验 | P3 |
+| 12 | `lineage_json`（血缘辅助，不建边） | 🚧 mbt 在途（T0r7） | ❌ | 预留键，待 mbt 定稿后填 | P4 |
+| 13 | 工程级 `project.yaml` + `build_project` + 段序 DAG + **直接前驱最小化** | ✅ | ❌（`PLAN_FOLDER_ORCH` 只列了待办） | 新增 `project.py` | P4 |
+| 14 | **共享 golden 门禁** | 100–327 + `project/301–336` | ❌ 目录空 | 接入双跑对拍 | P4 |
+
+---
+
+## 4. 实施步骤
+
+### P0 清盘与契约冻结（前置，必须最先做）
+
+- **S1** 在途改动先落库：跑 `python -m pytest vools/tests/sql -q` 取基线；把现存的 `M` 文件按主题分笔提交（**不混提**；`plan_schema.md` 与其实现同笔）。
+- **S2** 修 `PLAN_FOLDER_ORCH_20261201.md`（**当前指向已归档文件，且含已废弃的 `--@node`**）：
+  - 指针改指 `../vsql-mbt/PLAN_DAG_MODES_20261201.md`；
+  - **删除 `--@node` 条目**（v2 已废弃，段名统一来自 `@sql` / block 名 / `file#idx`）；
+  - 金样改指 `vsql-mbt/tests/golden/`（100–327）＋ `tests/golden/project/`（301–336）。
+- **S3** 冻结：本文件为该增量计划的唯一执行依据。
+
+**验收**：`pytest vools/tests/sql` 基线绿；`PLAN_FOLDER_ORCH` 无 `--@node`、无归档路径；`git status` 干净（除本计划文件）。
+
+### P1 语法面（P1 一次交付，避免半成品）
+
+- **S4** `@var` 块式（含 `<-`/`<~`、内联、置顶唯一、`E_VAR_*` 错误码）。
+- **S5** `--}` 统一终结符（`@var{`/`@block`/`@loop` 三处；野生 `--}` ⇒ `E_BLOCK_UNMATCHED`；`--@endloop` 兼容保留）。
+- **S6** `--@block <名> { … --}`（Segment `kind=block`，原子段 + 名称可寻址）。
+- **S7** `--@after`（四形态解析 + 段吸附 + 堆叠去重；`E_AFTER_SYNTAX/OUTSIDE/SEG`）。
+- **S8** `transform/sink/dialect` 段修饰（按 `PLAN_SYNC_SINK_TRANSFORM_DIALECT_20261202.md` §3 语法与键校验；**不做 `--@etl`**）。
+- **S9** `@run` 家族方言化（`dialect`/`run_form`；**旧 `pg`/`run_file` 读取兼容**：`pg=true`→`dialect="pg"`，`kind=run_file`→`run_form="file"`）。
+
+**验收**：新增单测覆盖四形态/错误码矩阵；`pytest vools/tests/sql` 全绿；**既有 Clip 对齐测试（`test_vsql_api_sync_g1_g7.py`）零改动通过**。
+
+### P2 IR 追加（plan.json 仍 v1）
+
+- **S10** `VarDef` 追加 `dialect` / `run_form`（旧键 `pg`/`expr` 保留输出，读取侧两者都认）。
+- **S11** `Node` 追加：`kind="block"`、段级 `transform/sink/dialect`、`loops.mode`、`after`。
+- **S12** `lineage` 预留键（空占位，待 mbt T0r7 定稿）。
+
+**验收**：plan.json round-trip（`job_to_plan → plan_to_job`）逐字一致；**旧 plan 文件（不含新键）仍可装载**（fail-closed 规则不破）。
+
+### P3 语义与静态检查
+
+- **S13** 检查站 `legacy` 模式 + `W_CHECK_LEGACY`。
+- **S14** 静态 lint 规则集（第 11 项六码）+ `lint:` severity 配置块。
+- **S15** 占位符转义逐格对拍（`$$` / `$${X}` / `{{X}}` / 混合嵌套），与 mbt `escape-wins` 语义一致。
+
+**验收**：规则码 × 正反例成对单测；逃逸语料逐字节对拍通过。
+
+### P4 工程级与一致性门禁
+
+- **S16** `project.py::build_project(root, dialect) -> Plan`：扫 `project.yaml` + `**/*.vsql`；段序边 + loop 组边 + `--@after` 显式边 → **传递冗余消除（直接前驱）**；`E_AFTER_*` / `E_CYCLE` 校验。
+- **S17** **共享 golden 门禁** `tests/sql/test_vsql_conformance.py`：
+  - 语料：`vsql-mbt/tests/golden/**`（100–327）＋ `tests/golden/project/**`（301–336）；
+  - 对拍项：① `emit_sql` 输出逐字节；② `plan.json` 归一化后（键序无关、行尾 LF、路径 POSIX）逐字段；③ 错误码与行号。
+- **S18** 文档与打包：`pyproject.toml` 收新模块（吸取 0.9.0 漏打 parallel/ordinals/plan 的教训）；新增 `docs/sql/vsql_grammar_v2.md`；`plan_schema.md` 追加键表。
+
+**验收**：301–336 与 100–327 双跑全绿；`vools` 打包后 `import vools.sql.vsql` 全符号可用。
+
+---
+
+## 5. 边界与不变量
+
+1. **plan.json v1 只追加**：字段不改名/不删除；读取方忽略未知键；破坏性变更才升 version。
+2. **本仓独有能力不回退**（emitter 四方言 / ordinals / parallel / or-create / `WITH` 直通 / saveAsTable）。
+3. **零复制语法定义**：语法判定一律引 mbt 真源；本仓只实现。
+4. **`--@etl` 不引入**（Clip 已删除）；`--@node` **不引入**（v2 已废弃）。
+5. **执行语义保留**：本仓是执行器 + 参考实现，`@run` 求值等运行时行为**照旧实现**（与 mbt 的"零执行"定位不同，互不冲突）。
+6. 三方 parity：Clip / vools-py / vsql-mbt 以**同一份 golden** 互为校验，任何一方改语义必须三方齐动。
+
+---
+
+## 6. 风险与回退
+
+| 风险 | 对策 |
+|---|---|
+| **工作区在途改动**（5 个 py + plan_schema + 测试 + pyproject） | S1 先落库再动；否则后续 diff 混提、责任不清 |
+| **mbt 侧仍有并发线**（atomcode 在做 T0r7 血缘） | 本计划 P4-12 只预留键；不追在途语义 |
+| 指针文件过时（指向已归档的 `PLAN_FOLDER_ORCH`） | S2 立即修；否则后来者按旧规范实现 `--@node` |
+| 新语法与本仓既有行式 `@var` 冲突 | 行式**保留兼容**（与 mbt 一致：只打弃用标记，不硬删） |
+| plan v1 被误升版 | S10–S12 一律追加；`SCHEMA_VERSION` 保持 1；加断言锁死 |
+| golden 归属混乱 | vsql-mbt 为**语料真源**；本仓与 Clip 只消费、不各自复制 |
+
+---
+
+## 7. 验收清单
+
+- [ ] S1 在途改动落库，`pytest vools/tests/sql` 基线绿
+- [ ] S2 `PLAN_FOLDER_ORCH` 指针改指 `PLAN_DAG_MODES`，`--@node` 条目删除
+- [ ] S4–S9 语法五件（块式 var / `--}` / `@block` / `@after` / transform·sink·dialect / `@run` 家族）全绿
+- [ ] S10–S12 plan.json 追加键落地，新旧 plan 装载均通
+- [ ] S13–S15 `legacy` 模式 + 六条 lint 码 + severity + 逃逸语义对拍
+- [ ] S16 `build_project` 出 plan，段序 DAG + 直接前驱最小化
+- [ ] S17 共享 golden 双跑（100–327 + project/301–336）逐字节 / 归一化全绿
+- [ ] S18 文档与打包收口
+
+---
+
+## 8. 附：本计划立即可执行的第一刀
+
+**S1 + S2**（半天，无需任何设计决策）：
+1. `pytest vools/tests/sql -q` 记基线 → 按主题分笔提交在途改动；
+2. 修 `PLAN_FOLDER_ORCH_20261201.md` 指针（改指 `PLAN_DAG_MODES_20261201.md`、删 `--@node`、金样改 100–327 + project/301–336）。
