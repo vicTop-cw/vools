@@ -86,6 +86,11 @@ class Segment(object):
         self.check_opts = {}
         self.save = None          # (mode, target)  mode: dir | file
         self.loops = []           # 外层 [(loop_name, var)]（编译期已知）
+        # v2（2026-12-02 对齐 vsql-mbt）：`@block NAME { ... --}` 产出的原子段。
+        # 段内多语句合并为一个节点，执行期顺序跑；plan.json 侧只在 v2 追加
+        # `kind="block"`（见 PLAN_vsql_align_mbt_v2_20261202.md S11），此处先留标记，
+        # 不改变既有 plan v1 输出（零金样漂移）。
+        self.is_block = False
 
     def loop_display(self, vals):
         """{'DSS': '202601'} -> {'mon_loop': '202601'}（按 loop 名展示/命名）。"""
@@ -111,6 +116,17 @@ class LoopNode(object):
         #   非空 = 固定 engine 标识（单机调试用，生产建议用 --engine-id 覆盖）
         self.parallel_work_id = parallel_work_id
         self.body = []
+
+
+class _BlockMark(object):
+    """`@block` 的栈标记（v2）：只用于跟踪块深度与报错行号。
+
+    不进入 nodes（块体产出一个 Segment），因此不需要 body。
+    """
+
+    def __init__(self, name, line):
+        self.name = name
+        self.line = line
 
 
 # ---------------------------------------------------------------- 解析
@@ -151,7 +167,7 @@ def compile_text(text, path="<text>"):
     stack = []                 # [(container_list, kind, obj)]
     var_defs = []
 
-    pending = {"check": None, "name": None, "save": None}
+    pending = {"check": None, "name": None, "save": None, "block": None}
     buf = []
     buf_line = 0
 
@@ -172,6 +188,7 @@ def compile_text(text, path="<text>"):
             seg.check_opts = ck
             seg.name = pending["name"]
             seg.save = pending["save"]
+            seg.is_block = bool(pending.get("block"))
             seg.loops = [(o.name, o.var) for (_, k, o) in stack if k == "loop"]
             stack[-1][0].append(seg) if stack else root.append(seg)
         buf = []
@@ -179,6 +196,7 @@ def compile_text(text, path="<text>"):
         pending["check"] = None
         pending["name"] = None
         pending["save"] = None
+        pending["block"] = None
 
     def cur_container():
         return stack[-1][0] if stack else root
@@ -194,7 +212,22 @@ def compile_text(text, path="<text>"):
 
         if a is None:
             s = raw.strip()
-            if stack and s.startswith("}"):
+            # 统一终结符（v2，对齐 vsql-mbt）：`}`（现网）与 `--}` 等价；
+            # `--}` 同行之前的文本仍属块体（支持 `SELECT 1; --}` 内联形态）。
+            term = None
+            tail = ""
+            if s.startswith("}"):
+                term = "}"
+            elif s == "--}":
+                term = "--}"
+            elif s.endswith("--}"):
+                term = "--}"
+                tail = s[:-3].rstrip()
+            if stack and term is not None:
+                if tail:
+                    if not buf:
+                        buf_line = ln
+                    buf.append(tail)
                 if not has_sql(buf) and (
                         pending["check"] or pending["name"] or pending["save"]):
                     err("修饰符没有作用到任何 SQL 段（块结尾前缺少 SQL）", ln)
@@ -202,6 +235,8 @@ def compile_text(text, path="<text>"):
                 stack.pop()
                 i += 1
                 continue
+            if term == "--}" and not stack:
+                err("`--}` 没有匹配的块（@loop / @var / @block）", ln)
             if not buf:
                 buf_line = ln
             buf.append(raw)
@@ -209,6 +244,12 @@ def compile_text(text, path="<text>"):
             continue
 
         name, rest = a
+
+        # `@block` 体内应为纯 SQL：出现任何注解即报错（与 @var 体内口径一致）
+        if stack and stack[-1][1] == "block" and name != "block":
+            raise Unsupported(
+                "%s:%d  @block 体内不支持注解 @%s（块体应为纯 SQL）"
+                % (path, ln, name))
 
         # 遇到新注解先收尾上一段（修饰符只作用于紧随的 SQL 段）
         flush()
@@ -219,9 +260,9 @@ def compile_text(text, path="<text>"):
                 err("@var 只能出现在最外层", ln)
             if rest == "{":
                 i += 1
-            elif rest.startswith("{") and rest.endswith("}"):
-                # 单行写法：@var { A <- 'x' ; B <- 'y' ; }
-                inner = rest[1:-1]
+            elif rest.startswith("{") and (rest.endswith("}") or rest.endswith("--}")):
+                # 单行写法：@var { A <- 'x' ; B <- 'y' ; }  或  ... --}（v2）
+                inner = rest[1:-3] if rest.endswith("--}") else rest[1:-1]
                 for piece in inner.split(";"):
                     if piece.strip():
                         vd = _parse_var_line(piece.strip() + ";", ln, path)
@@ -240,7 +281,17 @@ def compile_text(text, path="<text>"):
             while i < n:
                 lr = lines[i].strip()
                 li = i + 1
-                if lr.startswith("}"):
+                if lr.startswith("}") or lr == "--}":
+                    closed = True
+                    i += 1
+                    break
+                if lr.endswith("--}"):
+                    # `A <- 'x' --}`：同一行的变量定义 + v2 终结符
+                    piece = lr[:-3].strip()
+                    if piece:
+                        vd = _parse_var_line(piece + ";", li, path)
+                        if vd is not None:
+                            var_defs.append(vd)
                     closed = True
                     i += 1
                     break
@@ -301,6 +352,42 @@ def compile_text(text, path="<text>"):
                     "%s:%d  parallel_work_id 只能写在最外层 @loop" % (path, ln))
             cur_container().append(node)
             stack.append((node.body, "loop", node))
+            continue
+
+        # ---------------- 语句块（v2：@block NAME { ... --}） ----------------
+        if name == "block":
+            m = re.match(r"^([A-Za-z_]\w*)\s*(.*)$", rest)
+            if not m:
+                err("@block 需要块名：@block NAME { ... --}", ln)
+            bname = m.group(1)
+            tail = (m.group(2) or "").strip()
+            if tail.endswith("--}"):
+                # 内联：@block NAME { stmt; stmt --}
+                inner = tail[:-3].rstrip()
+                if inner.startswith("{"):
+                    inner = inner[1:].strip()
+                pending["name"] = bname
+                pending["block"] = True
+                if inner:
+                    if not buf:
+                        buf_line = ln
+                    buf.append(inner)
+                flush()
+                i += 1
+                continue
+            if tail != "{":
+                err("@block 行尾必须是 {（或内联 `... --}`）：@block NAME {", ln)
+            for (_, k, _o) in stack:
+                if k == "block":
+                    err("@block 不支持嵌套", ln)
+                if k == "loop":
+                    raise Unsupported(
+                        "%s:%d  @block 不能出现在 @loop 体内" % (path, ln))
+            pending["name"] = bname
+            pending["block"] = True
+            # 借用 stack 做块跟踪，但容器仍取当前列表：@block 只产出一个段
+            stack.append((cur_container(), "block", _BlockMark(bname, ln)))
+            i += 1
             continue
 
         # ---------------- 修饰符 ----------------
@@ -370,9 +457,12 @@ def _parse_var_line(s, ln, path):
     elif raw.startswith("@run"):
         is_run = True
         raw = raw[4:].strip()
-    if not raw.endswith(";"):
-        raise ParseError("%s:%d  变量定义必须以 ; 结尾：%s" % (path, ln, s))
-    body = raw[:-1].strip()
+    # v2 对齐（vsql-mbt）：行尾 `;` 可带可不带（现网两者皆有，放宽兼容）。
+    if raw.endswith(";"):
+        raw = raw[:-1].strip()
+    body = raw.strip()
+    if not body:
+        raise ParseError("%s:%d  变量定义不能为空：%s" % (path, ln, s))
     m = _VAR_DEF.match(body)
     if not m:
         raise ParseError("%s:%d  变量定义语法错：%s" % (path, ln, s))
