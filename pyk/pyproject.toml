@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vools-pyk"
-version = "0.9.0"
+version = "0.9.1"
 # 作者信息中性化（A7.5）：公开包不落任何指挥官账号/邮箱字面量。
 # 真实维护者信息通过仓库 README / LICENSE 的公开渠道承载，不进 wheel METADATA。
 authors = [

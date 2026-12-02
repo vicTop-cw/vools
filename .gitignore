@@ -86,7 +86,10 @@ Desktop.ini
 
 # ===== Project-specific =====
 # Runtime SQLite / data files
+# 注意：db/ 会误伤源码包 vools/db/（LookUponX 落地）；以下否定规则保留源码包可追踪。
 db/
+!vools/db/
+!vools/db/**
 *.db
 *.db-journal
 *.db-shm
@@ -169,3 +172,7 @@ rhop/err.txt
 
 # ===== workbuddy runtime workspace (agent workbench logs) =====
 .workbuddy/
+
+# ===== fist 私有侧（机器独有，见 fist-mbt/plan/ 规范）=====
+/.fist-mbt/
+fist-mbt/.fist-mbt/

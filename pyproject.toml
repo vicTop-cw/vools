@@ -128,6 +128,9 @@ exclude = [
 version = { attr = "vools.__version__" }
 
 [tool.setuptools.package-data]
+# 2026-11-30 W1：vools.sql.vsql 的 plan.json schema 文档必须随 wheel 分发，
+# 否则解压即用场景下 load_plan 的 schema 对照材料缺失。
+"vools.sql.vsql" = ["*.md"]
 "vools" = [
     "config.template.py",
     "*.md",

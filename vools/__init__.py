@@ -84,7 +84,7 @@ if not hasattr(subprocess.Popen.__init__, '_vools_patched'):
 import importlib
 from typing import Any
 
-__version__ = "0.9.0"
+__version__ = "0.9.1"
 __author__ = "vools maintainers"
 __license__ = "Apache 2.0"
 
