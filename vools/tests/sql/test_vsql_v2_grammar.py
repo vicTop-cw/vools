@@ -347,3 +347,29 @@ class TestLegacyVarLine(object):
     def test_line_form_bad_name_errors(self):
         with pytest.raises(ParseError):
             _job("--@var 1bad x\nselect 1;\n")
+
+
+# ---------------------------------------------------- @loop 行尾参数 fail-closed
+
+class TestLoopParamFailClosed(object):
+    """@loop 行尾参数 fail-closed：未知 / 漏引号参数不得被静默丢弃（行尾带 `{` 也一样）。"""
+
+    def test_unknown_kv_with_brace_rejected(self):
+        with pytest.raises(ParseError):
+            _job("--@var {\nDSS <- 'a,b'\n--}\n"
+                 "--@loop l(DSS) foo=1 {\nselect 1;\n--}\n")
+
+    def test_unquoted_pwid_rejected(self):
+        # 漏引号的 parallel_work_id 曾因行尾 `{` 被跳过 → 参数被吞，循环意外变并行
+        with pytest.raises(ParseError):
+            _job("--@var {\nDSS <- 'a,b'\n--}\n"
+                 "--@loop l(DSS) parallel_work_id=w1 {\nselect 1;\n--}\n")
+
+    def test_quoted_pwid_ok(self):
+        job = _job("--@var {\nDSS <- 'a,b'\n--}\n"
+                   "--@loop l(DSS) parallel_work_id=\"w1\" {\nselect 1;\n--}\n")
+        assert job.nodes[0].parallel_work_id == "w1"
+
+    def test_bare_brace_loop_ok(self):
+        job = _job("--@loop l(X) {\nselect 1;\n--}\n")
+        assert job.nodes[0].name == "l"

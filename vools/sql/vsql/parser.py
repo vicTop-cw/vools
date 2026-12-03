@@ -593,12 +593,17 @@ def compile_text(text, path="<text>"):
             unknown = set(opts) - set(["parallel_work_id"])
             if unknown:
                 err("@loop 不支持参数：%s" % ", ".join(sorted(unknown)), ln)
+            # 去掉已识别 KV 后，残余（允许一个尾随 `{`）必须为空——否则是未知参数
+            # 或**漏引号**的 KV（如 parallel_work_id=w1）：早先因行尾带 `{` 被跳过，
+            # 导致参数被静默丢弃（漏引号的 pwid → 循环意外并行）。现一律报错。
+            bare = _LOOP_KV.sub("", tail).strip()
+            if bare.endswith("{"):
+                bare = bare[:-1].rstrip()
+            if bare:
+                err("@loop 行尾无法识别：%s" % bare, ln)
             if tail.endswith("{"):
                 i += 1
             else:
-                rest_tail = _LOOP_KV.sub("", tail).strip()
-                if rest_tail:
-                    err("@loop 行尾无法识别：%s" % rest_tail, ln)
                 if i + 1 >= n or lines[i + 1].strip() != "{":
                     err("@loop 后缺少 {", ln)
                 i += 2
