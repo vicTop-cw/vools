@@ -36,4 +36,6 @@ vools SQL 工具提供统一的 SQL 操作接口：
 | PostgreSQL | 企业级数据库 | [postgres.md](postgres.md) |
 | Spark | 大数据分析 | [spark.md](spark.md) |
 | Oracle | 企业级商用数据库 | [oracle.md](oracle.md) |
+| vsql 语法 v2 | 注解 DSL 语法、lint、工程 DAG、对齐裁定 | [vsql_grammar_v2.md](vsql_grammar_v2.md) |
+| vsql 检查站 | depgate / resgate 模式 | [vsql_check_modes.md](vsql_check_modes.md) |
 *（内容由AI生成，仅供参考）*
