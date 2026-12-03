@@ -12,7 +12,8 @@ import pytest
 
 from vools.sql.vsql import (
     ProjectError, build_dag, build_project, compile_file, compile_text,
-    lift_dag, parse_project_yaml, render_dag_text, scan_project,
+    dag_to_dict, lift_dag, node_key, parse_project_yaml, render_dag_text,
+    scan_project,
 )
 
 
@@ -243,3 +244,52 @@ class TestGoldenConformance(object):
         with pytest.raises(ProjectError) as e3:
             build_dag([("a.vsql", ca), ("b.vsql", cb)])
         assert e3.value.code == "E_CYCLE"
+
+
+# ============================================================ 边界/辅助
+
+class TestProjectEdges(object):
+
+    def test_node_key_format(self):
+        assert node_key("a.vsql", 3) == "a.vsql#3"
+
+    def test_dag_to_dict_shape(self, tmp_path):
+        root = _proj(tmp_path, {"a.vsql": "SELECT 1;\n--@sql s2\nSELECT 2;\n"})
+        d = dag_to_dict(build_project(root))
+        assert [n["key"] for n in d["nodes"]] == ["a.vsql#1", "a.vsql#2"]
+        assert d["nodes"][1]["deps"] == ["a.vsql#1"]
+        assert d["nodes"][0]["name"] == ""
+        assert d["warnings"] == []
+
+    def test_build_project_reads_yaml_config(self, tmp_path):
+        root = _proj(tmp_path, {
+            "project.yaml": ("dialect: pg\n"
+                             "dialects:\n"
+                             "  pg:\n"
+                             "    host: h\n"
+                             "lint:\n"
+                             "  W_UNCOVERED_DEP: error\n"),
+            "a.vsql": "SELECT 1;\n"})
+        g = build_project(root)
+        assert g.dialect == "pg"
+        assert "pg" in g.dialects
+        assert g.lint_severity == [("W_UNCOVERED_DEP", "error")]
+
+    def test_build_project_dialect_override(self, tmp_path):
+        root = _proj(tmp_path, {"a.vsql": "SELECT 1;\n"})
+        assert build_project(root, dialect="mysql").dialect == "mysql"
+
+    def test_lift_dag_unknown_key_ignored(self, tmp_path):
+        root = _proj(tmp_path, {"a.vsql": "SELECT 1;\n--@sql s2\nSELECT 2;\n"})
+        lifted = lift_dag(build_project(root), ["a.vsql#2", "nope#9"])
+        assert [n.key for n in lifted.nodes] == ["a.vsql#2"]
+
+    def test_project_error_str_and_code(self):
+        e = ProjectError("E_AFTER_UNKNOWN", "b.vsql#1 -> unknown file x.vsql")
+        assert e.code == "E_AFTER_UNKNOWN"
+        assert str(e).startswith("E_AFTER_UNKNOWN: ")
+
+    def test_yaml_config_invalid_value_types_ignored(self):
+        # lint: 非 error/warning 的级别被忽略；dialects 缩进 >2 跳过
+        cfg = parse_project_yaml("lint:\n  W_X: nope\n")
+        assert cfg["lint_severity"] == []

@@ -14,6 +14,7 @@ from vools.sql.vsql import (
     Runtime, compile_text, lint, lint_with_severity, render_lint_text,
     writes_of,
 )
+from vools.sql.vsql.errors import ParseError
 from vools.sql.vsql.parser import Job, Segment
 
 
@@ -183,6 +184,43 @@ class TestS14Lint(object):
         assert "W_UNKNOWN_ANNOTATION" not in codes
         # `--@etl` 历史透传形态按未知注解点名（v2 已不实现）。
         assert "W_UNKNOWN_ANNOTATION" in _codes("--@etl x\nselect 1 from db.s;\n")
+
+    def test_report_helpers(self):
+        r = lint(_job("select x from dwh.dim;\n"))
+        assert r.codes() == ["W_UNCOVERED_DEP"]
+        assert r.error_codes() == []
+        assert r.ok is True
+
+    def test_severity_invalid_level_keeps_original(self):
+        r = lint_with_severity(_job("select x from dwh.dim;\n"),
+                               {"W_UNCOVERED_DEP": "bogus"})
+        assert r.warnings == 1 and r.errors == 0
+
+    def test_render_lint_text_lists_all_findings(self):
+        r = lint(_job("--@nope y\nselect 1 from dwh.dim;\n"))
+        assert len(r.findings) == 2
+        out = render_lint_text(r)
+        assert out.count("W_UNKNOWN_ANNOTATION") == 1
+        assert out.count("W_UNCOVERED_DEP") == 1
+
+    def test_block_name_not_flagged_as_sql_dup(self):
+        # 同名 block 在 validate() 已先拒（与 @sql 重名同层）；lint 规则只查 @sql，
+        # 手工构造同名 block 的 Job 不应报 E_SQL_DUP。
+        with pytest.raises(ParseError):
+            _job("--@block b {\nselect 1;\n--}\n--@block b {\nselect 2;\n--}\n")
+        b1 = Segment("select 1;", 1)
+        b1.name = "b"
+        b1.is_block = True
+        b2 = Segment("select 2;", 3)
+        b2.name = "b"
+        b2.is_block = True
+        assert "E_SQL_DUP" not in lint(_manual_job([b1, b2])).codes()
+
+    def test_loop_limit_non_literal_var_skipped(self):
+        # 非 str 字面量（表达式变量）→ 不做静态循环上限判定
+        text = ("--@var {\nN <- 7 * 1000\n--}\n"
+                "--@loop l(N) {\nselect 1;\n--}\n")
+        assert "E_LOOP_LIMIT" not in _codes(text)
 
 
 # ============================================================ S15 占位符转义
