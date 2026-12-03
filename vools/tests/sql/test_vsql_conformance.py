@@ -18,7 +18,7 @@ import os
 
 import pytest
 
-from vools.sql.vsql import compile_file
+from vools.sql.vsql import compile_file, build_project, render_dag_text
 
 
 def _find_golden():
@@ -37,13 +37,19 @@ GOLDEN = os.environ.get("VSQ_MBT_GOLDEN") or _find_golden()
 # 已知不可解析的语料（reasons = 未实现/形态差异；ratchet 允许清单）。
 # 任何**不在此表**的解析失败都会让 test_no_unexpected_parse_failure 变红。
 #
-# 归因（2026-12-03 裁定，见计划 §9-D5/D7/D8 与 §11）：以下三类均为 **vsql-mbt
+# 归因（2026-12-03 裁定，见计划 §9-D5/D7/D8 与 §11）：以下均为 **vsql-mbt
 # 自造形态**（违其自家 AGENTS.md R3「不自造语法：现网构件文法语义一律沿用」），
 # canonical = 现网（Clip/vools）。**vools 不吸收**，动作在 mbt 侧。
+#
+# 2026-12-03 ratchet（T0.6.1）：T0.2.1 补齐 @save 裸路径/堆叠（裁决 C，SYNTAX
+# §4.7）与 @include 片段内联（SYNTAX §4.6）后，原 D8（4 例）与 D7（3 例）
+# 共 7 个语料已可解析，从 allowlist 移除；可解析率基线 65/80 → 72/81。
+# 剩余 9 例：8 例 D5 range-loop / mbt loop 无 `{` + 1 例 @var 错误金样。
 _UNPARSEABLE = {
     # D5 range-loop `--@loop <名> in A..B`（mbt 自造；mbt §4 速查表本就写 paren）
     "09_unknown_annotation.vsql": "D5 range-loop",
     "105_plan_loops.vsql": "D5 range-loop",
+    "121_plan_mixed.vsql": "D5 range-loop",
     "301_lint_unclosed_loop.vsql": "D5 range-loop",
     "310_lint_multi_errors.vsql": "D5 range-loop",
     "311_lint_loop_ok.vsql": "D5 range-loop",
@@ -51,21 +57,12 @@ _UNPARSEABLE = {
     # mbt loop 体**无 `{`**（`--@endloop` 收尾）——canonical = `{ … --}`（Clip/vools +
     # mbt 自家 AGENTS §4）。外部新增（2026-12-03 10:04），非本仓吸收。
     "105b_plan_loops_paren.vsql": "mbt loop 无 {（--@endloop 收尾）",
-    # D8 @save 裸路径（mbt 自造；canonical = dir:'..' / 引号路径）
-    "06_save_consumed.vsql": "D8 @save 裸路径",
-    "106_plan_saves.vsql": "D8 @save 裸路径+堆叠",
-    "121_plan_mixed.vsql": "D8 @save 裸路径",
-    "409_pg_save_consumed.vsql": "D8 @save 裸路径",
-    "414_pg_save_and_check.vsql": "D8 @save 裸路径",
-    # D7 @sql 片段内联（mbt 自造；canonical = 段命名）
-    "07_sql_inline.vsql": "D7 @sql 片段内联",
-    "08_fragment_vars.vsql": "D7 @sql 片段内联",
-    "407_pg_fragment.vsql": "D7 @sql 片段内联",
     # 其它（错误金样 / @var 形态）
     "417_preflight_scan_error.vsql": "@var 形态（错误金样）",
 }
 
-_PARSE_RATE_FLOOR = 65            # 实测基线 65/80；跌破即红
+_PARSE_RATE_FLOOR = 72            # ratchet：实测 72/81（T0.2.1 后）；跌破即红
+_ALLOWLIST_SIZE = 9               # ratchet：原 16 → 9（D7/D8 共 7 例已解析）
 
 
 def _vsql_files():
@@ -103,5 +100,60 @@ class TestCorpusParseRate(object):
     def test_allowlist_is_documented(self):
         """允许清单每项都要有理由、且规模变化需显式同步。"""
         assert all(bool(r) for r in _UNPARSEABLE.values())
-        assert len(_UNPARSEABLE) == 16, (
-            "allowlist 规模变化需同步说明：%d != 16" % len(_UNPARSEABLE))
+        assert len(_UNPARSEABLE) == _ALLOWLIST_SIZE, (
+            "allowlist 规模变化需同步说明：%d != %d"
+            % (len(_UNPARSEABLE), _ALLOWLIST_SIZE))
+
+
+def _find_project_golden():
+    """向上找 vsql-mbt 的 project 金样目录（含 301_linear_chain）。"""
+    d = os.path.dirname(os.path.abspath(__file__))
+    for _ in range(6):
+        cand = os.path.join(d, "vsql-mbt", "tests", "golden", "project")
+        if os.path.isfile(os.path.join(cand, "301_linear_chain.dag.txt")):
+            return cand
+        d = os.path.dirname(d)
+    return None
+
+
+PROJECT_GOLDEN = (os.environ.get("VSQ_MBT_PROJECT_GOLDEN")
+                  or _find_project_golden())
+
+
+@pytest.mark.skipif(PROJECT_GOLDEN is None,
+                    reason="vsql-mbt project 金样不可用")
+class TestProjectDagConformance(object):
+    """SYNTAX §8：同一份 vsql，三方解析产出一致 DAG（工程级逐字节对拍）。
+
+    可达性 ratchet：仅对 vools 可解析的 case 强制对拍；不可解析 case
+    （D5 range-loop / mbt loop 无 `{`）登记于偏差报告，不伪造通过。
+    """
+
+    # vools 当前可解析且有 .dag.txt 金样的 case（ratchet 集合）
+    REACHABLE = ("301_linear_chain", "305_seg_list", "307_redundant",
+                 "315_block")
+
+    def test_reachable_project_dag_matches_golden(self):
+        for case in self.REACHABLE:
+            case_dir = os.path.join(PROJECT_GOLDEN, case)
+            graph = build_project(case_dir)
+            actual = render_dag_text(graph).rstrip("\n")
+            with open(os.path.join(PROJECT_GOLDEN, case + ".dag.txt"),
+                      encoding="utf-8") as f:
+                want = f.read().rstrip("\n")
+            assert actual == want, (
+                "%s DAG 漂移\n--- actual ---\n%s\n--- want ---\n%s"
+                % (case, actual, want))
+
+    def test_plan_json_field_ratchet_is_bounded(self):
+        """mbt plan.json 逐字段对拍按可达性 ratchet：产出契约字段集固定，
+        不可达的 mbt 私有字段（range 款 start/end）不纳入 vools 硬判据。"""
+        from vools.sql import vsql
+        plan = vsql.job_to_plan(vsql.compile_text("SELECT 1;\n", "<t>"))
+        required = {"version", "template", "vars", "loops", "checks",
+                    "statements", "saves", "segments"}
+        assert required <= set(plan.keys())
+        # range 款 mbt 私有扩展：vools 产 paren 款，loop 记录不含 start/end
+        # （按可达性 ratchet 不纳入硬判据，偏差登记于 deviations 报告）。
+        assert all("start" not in lp and "end" not in lp
+                   for lp in plan["loops"])
