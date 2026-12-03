@@ -13,17 +13,20 @@ error 级 finding；W 级只提示、不阻断。
   - E_PARALLEL_VAR    `parallel_work_id` 引用未定义变量
   - E_SAVE_NO_WRITE   `--@save` 前置到无写表语句的 `@block`
   - W_CHECK_LEGACY    v0 legacy `@check <target> <op> <expected>`（弃用）
+  - W_UNKNOWN_ANNOTATION 未知 `--@x`（解析层已透传，此处点名，防笔误）
 
 与 mbt 的差异（本仓口径）：mbt 用**渲染后** SQL 归属读写表；本仓 lint 不渲染，
 直接用段原文（`Segment.text`），故变量拼进表名的极端情形可能漏判——属建议性
 lint 的可接受局限。
 """
+import re
+
 from .parser import Segment, LoopNode
 from .runtime import deps_of, writes_of
 
 __all__ = [
     "LintFinding", "LintReport", "lint", "lint_with_severity",
-    "render_lint_text", "SEVERITY_LEVELS",
+    "render_lint_text", "SEVERITY_LEVELS", "KNOWN_ANNOTATIONS",
 ]
 
 # severity 合法取值（对齐 mbt lint_with_severity 的 "error" / "warning"）。
@@ -31,6 +34,14 @@ SEVERITY_LEVELS = ("error", "warning")
 
 # 字面量循环展开上限（对齐 mbt E_LOOP_LIMIT：>5000 报错）。
 _LOOP_DYNAMIC_CAP = 5000
+
+# 已知注解名；`@run` 家族按前缀放行。其余 `--@x` 为未知注解（透传 + W_UNKNOWN_ANNOTATION）。
+KNOWN_ANNOTATIONS = frozenset([
+    "block", "loop", "endloop", "var", "check", "depgate", "resgate",
+    "sql", "save", "after", "transform", "sink", "dialect",
+])
+
+_ANN_RE = re.compile(r"^\s*--@([A-Za-z_][A-Za-z0-9_]*)")
 
 
 class LintFinding(object):
@@ -194,6 +205,29 @@ def _rule_check_legacy(segs, out):
                 "use `@depgate`/`@resgate`/`@check tb=..`"))
 
 
+def _rule_unknown_annotation(segs, out):
+    """W_UNKNOWN_ANNOTATION：未知 `--@x`（解析层已原样透传，见 parser）。
+
+    对齐 vsql-mbt 的透传语义：解析不因未知注解失败，但笔误（如 `--@chekc`）
+    会在段正文里以注释形态残留——由本规则点名。`@run` 家族按前缀放行。
+    """
+    for s in segs:
+        text = s.text or ""
+        for off, line in enumerate(text.split("\n")):
+            m = _ANN_RE.match(line)
+            if not m:
+                continue
+            name = m.group(1)
+            if name in KNOWN_ANNOTATIONS:
+                continue
+            if name == "run" or name.startswith("run_"):
+                continue
+            out.append(LintFinding(
+                "W_UNKNOWN_ANNOTATION", "warning", s.line + off,
+                "unknown annotation --@%s passed through verbatim: %s"
+                % (name, line.strip())))
+
+
 # ---------------------------------------------------------------- 入口
 
 def lint(job):
@@ -207,6 +241,7 @@ def lint(job):
     _rule_order_conflict(segs, out)
     _rule_uncovered_dep(segs, out)
     _rule_check_legacy(segs, out)
+    _rule_unknown_annotation(segs, out)
     return LintReport(out)
 
 

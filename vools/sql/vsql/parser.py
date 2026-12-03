@@ -715,16 +715,15 @@ def compile_text(text, path="<text>"):
             i += 1
             continue
 
-        # v2（PLAN_SYNC_SINK_TRANSFORM_DIALECT §3）：Clip 已删除 `--@etl`，本仓同样
-        # 不实现；历史语料出现时按未知注解**原样透传**（不报错、不进结构化字段）。
-        if name == "etl":
-            if not buf:
-                buf_line = ln
-            buf.append(raw)
-            i += 1
-            continue
-
-        err("未知注解 @%s" % name, ln)
+        # v2 对齐 vsql-mbt（`scan.mbt` 兜底 `Raw`）：未知 `--@x`（含历史 `--@etl`）
+        # 一律**原样透传**——并入当前段正文，渲染 SQL 与之逐字节一致。解析不得因
+        # 未知注解失败（否则同一份模板在 mbt 能出 DAG、在本仓不能，破坏三方一致）。
+        # 笔误防呆改由静态 lint 的 `W_UNKNOWN_ANNOTATION` 承担（见 lint.py）。
+        if not buf:
+            buf_line = ln
+        buf.append(raw)
+        i += 1
+        continue
 
     if not has_sql(buf) and (
             pending["check"] or pending["name"] or pending["save"]
