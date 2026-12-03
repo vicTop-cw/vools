@@ -200,10 +200,17 @@ def supports_table_show(dialect, feature):
 
 
 def emit_statement(text_or_ir, dialect=None):
-    """便捷入口：按方言发射语句（含序数展开）。
+    """便捷入口：按方言发射语句。
 
-    方言名大小写不敏感（与 supports_table_show 一致）；未知方言 fail-fast
-    抛 UnknownEmitterError（对齐 core/decorators.py BUG-462 口径）。
+    - **结构化 IR**（dict，见 `statement_to_ir`）→ 走方言**结构发射**：含 Spark 的
+      CTE 提升（`INSERT INTO t WITH ... SELECT` → `WITH ... INSERT INTO t SELECT`）
+      与 INSERT/CTE 重排。
+    - **字符串** → **逐字发射 + 序数展开**：**不做**结构重排（契约，见
+      `test_oracle_emitter.py::...insert_with`）；需要 CTE 提升请先
+      `statement_to_ir(text)` 再传本函数。
+
+    方言名大小写不敏感（与 `supports_table_show` 一致）；未知方言 fail-fast
+    抛 `UnknownEmitterError`（对齐 core/decorators.py BUG-462 口径）。
     """
     emitter = get_emitter(str(dialect).lower()) if dialect else get_emitter()
     return emitter.emit_node(text_or_ir)
