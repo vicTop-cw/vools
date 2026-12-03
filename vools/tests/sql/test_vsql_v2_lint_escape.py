@@ -171,6 +171,19 @@ class TestS14Lint(object):
         r2 = lint_with_severity(job, {"E_NO_SUCH": "error"})
         assert r2.errors == 0 and r2.warnings == 1
 
+    def test_unknown_annotation_warns_after_passthrough(self):
+        # D3：未知注解解析层透传（不报错），lint 点名（防 --@chekc 类笔误）。
+        job = _job("--@chekc x\nselect 1 from db.s;\n")
+        assert len(job.nodes) == 1
+        assert "--@chekc x" in job.nodes[0].text
+        assert "W_UNKNOWN_ANNOTATION" in lint(job).codes()
+
+    def test_known_annotation_not_flagged(self):
+        codes = _codes("--@depgate need=1\nselect 1 from db.s;\n")
+        assert "W_UNKNOWN_ANNOTATION" not in codes
+        # `--@etl` 历史透传形态按未知注解点名（v2 已不实现）。
+        assert "W_UNKNOWN_ANNOTATION" in _codes("--@etl x\nselect 1 from db.s;\n")
+
 
 # ============================================================ S15 占位符转义
 

@@ -221,9 +221,12 @@ class TestS8EtlPassthrough(object):
         assert len(job.nodes) == 1
         assert "--@etl something" in job.nodes[0].text
 
-    def test_other_unknown_annotations_still_error(self):
-        with pytest.raises(ParseError):
-            _job("--@nope x\nselect 1;\n")
+    def test_other_unknown_annotations_passthrough(self):
+        # D3 对齐 vsql-mbt（scan.mbt 兜底 Raw）：未知注解**原样透传**（不再报错）；
+        # 笔误防呆交给 lint 的 W_UNKNOWN_ANNOTATION。
+        job = _job("--@nope x\nselect 1;\n")
+        assert len(job.nodes) == 1
+        assert "--@nope x" in job.nodes[0].text
 
 
 # ---------------------------------------------------- S9 @run 家族方言化

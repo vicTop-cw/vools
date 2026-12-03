@@ -40,14 +40,14 @@ def _rt(run_date="20261113", **kw):
 SAMPLE = """--@var {
     NAME <- 'foo' ;
     MONS <- '202601,202602' ;
-}
+--}
 --@sql load_month
 --@save dir:'OUT'
 select * from db.t where ds in (${NAME}) ;
 --@loop mon_loop(MONS) {
     --@check skip
     select 1 from db.x where ds='${MONS}' ;
-}
+--}
 merge into db.m using db.s on db.m.k = db.s.k when matched then update set * ;
 """
 
