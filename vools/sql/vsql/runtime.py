@@ -61,6 +61,7 @@ class AssertFailed(Exception):
 
 # 变量引用：$X 或 ${X}；$$ 为转义
 _REF = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
+_REF_BRACED = re.compile(r"\$\{([A-Za-z_]\w*)\}")
 _TMP_DOLLAR = "\x00DOLLAR\x00"
 
 # 伪前缀（不是库名）
@@ -208,13 +209,13 @@ def _mask_escapes(text):
     """把 $$X / $${X} / $$ 和 `{{...}}` 掩成占位符，返回 (masked, store)；格式化后原样还原。
 
     - `$${X}` -> 字面量 `${X}`；`$$X` -> 字面量 `$X`；`$$` -> 一个字面 `$`
-    - `{{X}}` -> 字面 `{X}`（**成对**才转义；无配对 `{{` / 孤立 `}}` 保持字面量）
-    这样最终 SQL 里只剩两种花括号：被替换掉的变量，和显式写 {{ }} 保留的字面量。
+    - `{{X}}`（内容**无** `$`）-> 字面 `{X}`（成对才转义；无配对 `{{` / 孤立 `}}` 保持字面量）
+    - `{{…$…}}`（内容**含** `$`）-> 花括号**保持字面** `{{…}}`，其内 `${X}` 由 render 照常替换
+      （对齐 vsql-mbt `core/render.mbt::write_brace_escaped` 的按 `$` 切块语义：
+      `{{a${dt}}}` -> `{{a<值>}}`）。
 
-    成对语义对齐 vsql-mbt `core/render.mbt::write_brace_escaped`：该函数按 `$`
-    切块，只在**不含 `$` 的块**里做 `{{...}}` 反转义，所以 `{{` 与其后的 `}}`
-    之间出现 `$` 时保持字面量（如 `{{$X}}` 原样）。这里等价地用 `[^$]` 约束
-    内容（花括号本身不含 `$`，故「内容无 `$`」⟺「同块」）。
+    成对语义对齐 mbt：该函数按 `$` 切块，只在**不含 `$` 的块**里做 `{{...}}` 反转义；
+    含 `$` 的花括号保持字面。这里用「内容是否含 `$`」判定，等价。
     """
     store = {}
 
@@ -227,14 +228,15 @@ def _mask_escapes(text):
     masked = re.sub(r"\$\$(\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)", mask, text)
     masked = masked.replace("$$", "\x00DOLLAR\x00")
 
-    # {{X}} -> 字面 {X}（成对且内容无 $；必须在 $ 处理之后，避免 $$ 掩码里的
-    # 花括号被误吞）。无配对 {{ 或缺 }} 时保持字面量。
+    # {{...}}：成对才转义；内容含 $ 时花括号保持字面（内部 ${X} 由 render 解析）。
+    # 必须在 $ 处理之后（避免 $$ 掩码里的占位键被误当花括号内容）。
     def mask_brace(m):
+        inner = m.group(1)
         key = "\x00B%d\x00" % len(store)
-        store[key] = "{" + m.group(1) + "}"
+        store[key] = ("{{" + inner + "}}") if "$" in inner else ("{" + inner + "}")
         return key
 
-    masked = re.sub(r"\{\{([^$]*?)\}\}", mask_brace, masked)
+    masked = re.sub(r"\{\{(.*?)\}\}", mask_brace, masked, flags=re.S)
     return masked, store
 
 
@@ -903,23 +905,39 @@ class Runtime(object):
 
     @staticmethod
     def refs_of(text):
-        """取出 $X / ${X} 引用名（$$ 视作转义）。"""
-        t, _store = _mask_escapes(text)
-        return [m.group(1) or m.group(2) for m in _REF.finditer(t)]
+        """取出 $X / ${X} 引用名（$$ 视作转义；`{{…$…}}` 花括号内的 `${X}` 也算）。"""
+        t, store = _mask_escapes(text)
+        names = [m.group(1) or m.group(2) for m in _REF.finditer(t)]
+        for k, v in store.items():
+            if k.startswith("\x00B"):
+                names.extend(_REF_BRACED.findall(v))
+        return names
 
     def render(self, text, ctx):
         """归一占位符 -> formatEx -> 还原转义。"""
         masked, store = _mask_escapes(text)
         refs = [m.group(1) or m.group(2) for m in _REF.finditer(masked)]
+        # `{{…$…}}` 花括号内的 ${X} 也是引用：缺变量不得被静默吞掉。
+        for k, v in store.items():
+            if k.startswith("\x00B"):
+                refs.extend(_REF_BRACED.findall(v))
         missing = sorted(set([r for r in refs if r not in ctx]))
         if missing:
             raise KeyError(";".join(missing))   # 由 vsql 转成 MissingVar（带全部缺失）
+
+        # 解析 `{{…$…}}` 内部的 ${X}（对齐 mbt 按 $ 切块：花括号保字面、变量照常替换；
+        # 花括号内**不带**花括号的 `$X` 保持字面，与 mbt 一致）。
+        for k, v in list(store.items()):
+            if k.startswith("\x00B"):
+                store[k] = _REF_BRACED.sub(lambda m: str(ctx[m.group(1)]), v)
 
         t = re.sub(r"\$\{([A-Za-z_]\w*)\}", r"{\1}", masked)
         t = re.sub(r"\$([A-Za-z_]\w*)", r"{\1}", t)
         out = self.formatter(t, ctx)
         out = out.replace("\x00DOLLAR\x00", "$")
-        for k, v in store.items():
+        # 反向还原：花括号掩码（后插入）的值里可能内嵌 $$ 掩码键（如 `{{$$X}}`），
+        # 先还原花括号、再还原 $$ 键。
+        for k, v in list(store.items())[::-1]:
             out = out.replace(k, v)
         return out
 

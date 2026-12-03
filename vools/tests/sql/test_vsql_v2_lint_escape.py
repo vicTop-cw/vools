@@ -225,8 +225,24 @@ class TestS15Escape(object):
         assert rt.render("{dt}", {"dt": "D"}) == "D"
         assert rt.render("$5 ${dt}", {"dt": "D"}) == "$5 D"
 
-    @pytest.mark.xfail(reason="D4: formatEx 的 (?!}) 前瞻使 {{a${dt}}} 内的 {dt} 不替换"
-                              "（mbt 期望 {{a2026-11-28}}，本仓给 {{a{dt}}}）")
-    def test_nested_subst_within_braces_mbt_parity(self):
+    def test_brace_with_dollar_keeps_braces_and_substitutes(self):
+        # D4（vools 侧已修）：对齐 mbt 按 `$` 切块——`{{…$…}}` 花括号保字面、
+        # 内部 ${X} 照常替换。
         rt = self._rt()
         assert rt.render("{{a${dt}}}", {"dt": "2026-11-28"}) == "{{a2026-11-28}}"
+
+    def test_brace_with_unbraced_dollar_stays_literal(self):
+        # mbt 不替换不带花括号的 `$X` → 花括号内的 `$X` 保字面
+        rt = self._rt()
+        assert rt.render("{{$X}}", {"X": "1"}) == "{{$X}}"
+
+    def test_brace_inner_missing_var_raises(self):
+        # 守卫：花括号内的 ${X} 缺变量必须报错，不得静默吞成空串
+        rt = self._rt()
+        with pytest.raises(KeyError):
+            rt.render("{{a${nope}}}", {})
+
+    def test_no_internal_placeholder_leak(self):
+        # `{{$$X}}`：$$ 转义 + 花括号共存时不得残留内部占位符（\x00…\x00）
+        rt = self._rt()
+        assert "\x00" not in rt.render("{{$$X}}", {})
