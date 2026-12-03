@@ -324,3 +324,26 @@ class TestP2PlanIR(object):
         assert job.var_defs[0].dialect == ""
         assert job.nodes[0].transforms == []
         assert job.nodes[0].is_block is False
+
+
+# ---------------------------------------------------- legacy 行式 @var（对齐 mbt）
+
+class TestLegacyVarLine(object):
+    """v2 对齐 vsql-mbt：legacy 行式 `--@var <名> <值>`（deprecated；mbt golden 在用）。"""
+
+    def test_line_form_parses_as_str_var(self):
+        job = _job("--@var dt 2026-11-28\nselect '${dt}';\n")
+        assert [(v.name, v.kind, v.value) for v in job.var_defs] == [
+            ("dt", "str", "2026-11-28")]
+
+    def test_line_form_multiword_value_kept_verbatim(self):
+        job = _job("--@var mons 202601,202602\nselect 1;\n")
+        assert job.var_defs[0].value == "202601,202602"
+
+    def test_line_form_missing_value_errors(self):
+        with pytest.raises(ParseError):
+            _job("--@var onlyname\nselect 1;\n")
+
+    def test_line_form_bad_name_errors(self):
+        with pytest.raises(ParseError):
+            _job("--@var 1bad x\nselect 1;\n")
