@@ -115,7 +115,11 @@ class CTX(dict):
 
 
 def strip_sql_noise(sql):
-    """去掉注释与字符串字面量（单遍扫描，避免 -- 在字符串里被误当注释）。"""
+    """去掉注释与字符串字面量（单遍扫描，避免 -- 在字符串里被误当注释）。
+
+    反引号 `` ` `` **不是**字符串引号（MySQL 标识符引用）——原样保留，供
+    `deps_of`/`writes_of` 剥壳后识别（对齐 vsql-mbt `deps.mbt::strip_backticks`）。
+    """
     out = []
     i, n = 0, len(sql)
     while i < n:
@@ -130,7 +134,7 @@ def strip_sql_noise(sql):
             i = n if j < 0 else j + 2
             out.append(" ")
             continue
-        if ch in ("'", '"', "`"):
+        if ch in ("'", '"'):
             q = ch
             i += 1
             while i < n:
@@ -150,7 +154,7 @@ def strip_sql_noise(sql):
 
 def deps_of(sql):
     """返回 SQL 的依赖表（db.table），去伪前缀、去别名列引用、去 insert 目标表，保序去重。"""
-    text = strip_sql_noise(sql or "")
+    text = strip_sql_noise(sql or "").replace("`", "")
     aliases = set()
     for m in _FROM_JOIN.finditer(text):
         al = m.group(2)
@@ -188,7 +192,7 @@ def writes_of(sql):
     供静态 lint（E_ORDER_CONFLICT / W_UNCOVERED_DEP / E_SAVE_NO_WRITE）判定
     本地是否产出某张表。
     """
-    text = strip_sql_noise(sql or "")
+    text = strip_sql_noise(sql or "").replace("`", "")
     hits = []
     for m in _INSERT_TGT.finditer(text):
         hits.append((m.start(), m.group(1)))

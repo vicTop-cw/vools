@@ -43,6 +43,8 @@
 
 `build_project(root, dialect=None) -> DagGraph`：扫 `project.yaml` + `**/*.vsql`；边三源 = order（同文件段序）+ `--@after`；**传递冗余消除**取直接前驱（字典序）。节点键 `<file>#<idx>`；`W_AFTER_REDUNDANT` / `W_AFTER_PRUNED`；错误 `E_AFTER_UNKNOWN` / `E_AFTER_SEG` / `E_CYCLE`。`render_dag_text` 出确定性文本（工程金样口径）。`lift_dag` 做 `--only` 子集提升。
 
+**表名识别**：`deps_of` / `writes_of` 支持**反引号**标识符（如 `` `dwh`.`qt1` `` → `dwh.qt1`，剥壳，对齐 vsql-mbt `deps.mbt::strip_backticks`）；`strip_sql_noise` **不把反引号当字符串引号**。
+
 ## 六、plan.json（v1，只追加）
 
 `job_to_plan` 产出；**v1 只追加、不删除/改名**。追加键：`vars.dialect/run_form`、段级 `kind="block"` + `transforms`/`sinks`/`dialect`/`after`、`loops.mode`（字面量 ≤100 → `static`）。旧 plan（缺新键）仍可 `plan_to_job` 装载。详见 `vools/sql/vsql/plan_schema.md`。

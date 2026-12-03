@@ -11,8 +11,8 @@ Python 3.6 兼容：不用 f-string / 海象 / dataclasses。
 import pytest
 
 from vools.sql.vsql import (
-    Runtime, compile_text, lint, lint_with_severity, render_lint_text,
-    writes_of,
+    Runtime, compile_text, deps_of, lint, lint_with_severity,
+    render_lint_text, writes_of,
 )
 from vools.sql.vsql.errors import ParseError
 from vools.sql.vsql.parser import Job, Segment
@@ -96,6 +96,12 @@ class TestS14Lint(object):
         assert writes_of("insert overwrite table db.t select * from db.s;") == ["db.t"]
         assert writes_of("create table if not exists db.u (a int);") == ["db.u"]
         assert writes_of("select * from db.s;") == []
+
+    def test_backtick_identifiers_stripped(self):
+        # 金样 119：反引号标识符须剥壳识别（对齐 mbt deps.mbt::strip_backticks）。
+        # 回归锁：曾把 `` `dwh`.`t` `` 里的 insert 目标误判为表名 "table"。
+        assert deps_of("SELECT `col1` FROM `dwh`.`qt1` WHERE dt='x';") == ["dwh.qt1"]
+        assert writes_of("insert overwrite table `dwh`.`t` select 1;") == ["dwh.t"]
 
     def test_order_conflict(self):
         text = ("--@sql st1\nselect * from db.t;\n"
