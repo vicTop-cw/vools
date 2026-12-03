@@ -211,6 +211,68 @@ def _rule_check_legacy(segs, out):
                 "use `@depgate`/`@resgate`/`@check tb=..`"))
 
 
+def _rule_dialect_warnings(segs, out, available=None):
+    """W_DIALECT_UNSUPPORTED / W_MULTI_DIALECT（SYNTAX §4.12/§6）。
+
+    parser 会把合法形态结构化掉，因此本规则面向原始段文本（如外部 IR）。
+    """
+    avail = set(available or _DIALECTS)
+    for s in segs:
+        text = s.text or ""
+        found = [normalize_dialect(m.group(1))
+                 for m in re.finditer(r"--@dialect\s+([A-Za-z_]\w*)", text)]
+        if len(found) > 1:
+            out.append(LintFinding(
+                "W_MULTI_DIALECT", "warning", s.line,
+                "multiple --@dialect declarations in one segment"))
+        for d in found:
+            if d not in avail:
+                out.append(LintFinding(
+                    "W_DIALECT_UNSUPPORTED", "warning", s.line,
+                    "dialect not in static available set: " + d))
+
+
+def _rule_dangerous(segs, out):
+    """W_DANGEROUS（SYNTAX §6）：危险语句（drop/truncate/delete）。"""
+    pat = re.compile(r"\b(?:drop\s+table|truncate\s+table|delete\s+from)\b", re.I)
+    for s in segs:
+        if pat.search(strip_sql_noise(s.text or "")):
+            out.append(LintFinding(
+                "W_DANGEROUS", "warning", s.line,
+                "potentially destructive statement in segment"))
+
+
+def _rule_full_table_scan(segs, out):
+    """W_FULL_TABLE_SCAN（SYNTAX §6）：`select * from T` 且无 where。"""
+    for s in segs:
+        clean = strip_sql_noise(s.text or "")
+        if re.search(r"\bselect\s+\*\s+from\b", clean, re.I) and not re.search(
+                r"\bwhere\b", clean, re.I):
+            out.append(LintFinding(
+                "W_FULL_TABLE_SCAN", "warning", s.line,
+                "select * without where predicate"))
+
+
+def _rule_missing_annotation(segs, out):
+    """W_MISSING_ANNOTATION（SYNTAX §6）：命名写段缺闸门注解。"""
+    for s in segs:
+        if getattr(s, "name", None) and not getattr(s, "check", False) \
+                and writes_of(s.text or ""):
+            out.append(LintFinding(
+                "W_MISSING_ANNOTATION", "warning", s.line,
+                "named write segment without --@check/--@depgate/--@resgate"))
+
+
+def _rule_dangling_after(segs, out):
+    """W_DANGLING_AFTER（SYNTAX §6）：`--@after` 之后无段可吸附。"""
+    for s in segs:
+        text = s.text or ""
+        if "--@after" in text and not strip_sql_noise(text).strip():
+            out.append(LintFinding(
+                "W_DANGLING_AFTER", "warning", s.line,
+                "--@after without a following SQL segment"))
+
+
 def _rule_loop_dangling(job, segs, loops, out):
     """E_LOOP_DANGLING（SYNTAX §6）：loop 名被引用但无对应 @loop 定义。"""
     defined = set(getattr(lp, "name", "") for lp in loops)
@@ -355,6 +417,11 @@ def lint(job, available_dialects=None):
     _rule_uncovered_dep(segs, out)
     _rule_check_legacy(segs, out)
     _rule_unknown_annotation(segs, out)
+    _rule_dialect_warnings(segs, out, available_dialects)
+    _rule_dangerous(segs, out)
+    _rule_full_table_scan(segs, out)
+    _rule_missing_annotation(segs, out)
+    _rule_dangling_after(segs, out)
     _rule_loop_dangling(job, segs, loops, out)
     _rule_run_dialect(segs, out)
     _rule_sink_unknown(segs, out)

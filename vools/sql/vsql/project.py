@@ -22,13 +22,14 @@ item 2），字典序排序（plan_hash 决定性）。被消除的显式 `after
 import os
 
 from .errors import VsqlError
+from .lint import lint_with_severity, render_lint_text
 from .parser import Segment, compile_file, normalize_dialect
 
 __all__ = [
     "ProjectError", "DagNode", "DagWarn", "DagGraph",
     "build_dag", "lift_dag", "render_dag_text", "dag_to_dict",
     "scan_project", "build_project", "parse_project_yaml", "read_project_yaml",
-    "node_key",
+    "lint_project", "render_project_lint_text", "node_key",
 ]
 
 
@@ -75,7 +76,8 @@ class DagGraph(object):
     """工程级段序 DAG：节点（含直接前驱）+ 最小化告警 + 已解析配置。"""
 
     def __init__(self, nodes, warnings, dialect="", dialects=None,
-                 lint_severity=None, dep_gates=None):
+                 lint_severity=None, dep_gates=None, jobs=None,
+                 lint_reports=None):
         self.nodes = list(nodes)
         self.warnings = list(warnings)
         self.dialect = dialect
@@ -83,6 +85,9 @@ class DagGraph(object):
         self.lint_severity = list(lint_severity or [])
         # SYNTAX §4.13：顶层 --@dep 闸门清单（只声明、不建边）。
         self.dep_gates = list(dep_gates or [])
+        # SYNTAX §6：工程源 Job 与按 lint: 配置产出的静态检查报告（生产调用点）。
+        self.jobs = list(jobs or [])
+        self.lint_reports = list(lint_reports or [])
 
     def node(self, key):
         for n in self.nodes:
@@ -468,8 +473,34 @@ def build_project(root, dialect=None, config_path=None):
     返回 `DagGraph`（含已解析配置）。跨文件 plan 合并为后续切片。
     """
     cfg = read_project_yaml(root, config_path)
-    graph = build_dag(scan_project(root))
+    files = scan_project(root)
+    graph = build_dag(files)
     graph.dialect = dialect if dialect is not None else cfg["dialect"]
     graph.dialects = cfg["dialects"]
     graph.lint_severity = cfg["lint_severity"]
+    graph.jobs = files
+    # SYNTAX §6：配置的生产消费点——不再让 lint: 空转。
+    lint_project(graph)
     return graph
+
+
+def lint_project(graph):
+    """SYNTAX §6：`graph.lint_severity` → `lint_with_severity` 的生产调用点。
+
+    逐 Job 产出 `(file, report)`，同时把可用方言集传入 lint（W_DIALECT_UNKNOWN）。
+    parser 硬错码保持 error 级、fail-closed 不改；此处只调 finding 级别。
+    """
+    out = []
+    for file, job in graph.jobs:
+        out.append((file, lint_with_severity(
+            job, graph.lint_severity, graph.dialects)))
+    graph.lint_reports = out
+    return out
+
+
+def render_project_lint_text(graph):
+    """工程级 lint 文本：`<file>: <render_lint_text(report)>`。"""
+    lines = []
+    for file, report in graph.lint_reports:
+        lines.append("%s: %s" % (file, render_lint_text(report)))
+    return "\n".join(lines) + "\n"
