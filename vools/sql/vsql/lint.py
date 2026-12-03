@@ -21,8 +21,12 @@ lint 的可接受局限。
 """
 import re
 
-from .parser import Segment, LoopNode, _DIALECTS
-from .runtime import Runtime, deps_of, writes_of
+from .parser import (
+    Segment, LoopNode, _DIALECTS, _SINK_ENDPOINTS,
+    normalize_dialect, _parse_transform_spec,
+)
+from .errors import ParseError
+from .runtime import Runtime, deps_of, writes_of, strip_sql_noise
 
 __all__ = [
     "LintFinding", "LintReport", "lint", "lint_with_severity",
@@ -207,6 +211,64 @@ def _rule_check_legacy(segs, out):
                 "use `@depgate`/`@resgate`/`@check tb=..`"))
 
 
+def _rule_loop_dangling(job, segs, loops, out):
+    """E_LOOP_DANGLING（SYNTAX §6）：loop 名被引用但无对应 @loop 定义。"""
+    defined = set(getattr(lp, "name", "") for lp in loops)
+    for s in segs:
+        for m in re.finditer(r"--@loop\s+([A-Za-z_]\w*)", s.text or ""):
+            if m.group(1) not in defined:
+                out.append(LintFinding(
+                    "E_LOOP_DANGLING", "error", s.line,
+                    "loop referenced but not defined: " + m.group(1)))
+
+
+def _rule_run_dialect(segs, out):
+    """E_RUN_DIALECT（SYNTAX §4.1/§6）：@run 家族后缀不在可用集。"""
+    for s in segs:
+        for m in re.finditer(r"--@run_([A-Za-z_]\w*)", s.text or ""):
+            suf = normalize_dialect(m.group(1))
+            if suf not in _DIALECTS:
+                out.append(LintFinding(
+                    "E_RUN_DIALECT", "error", s.line,
+                    "@run_ dialect suffix not available: " + m.group(1)))
+
+
+def _rule_sink_unknown(segs, out):
+    """E_SINK_UNKNOWN（SYNTAX §4.11/§6）：sink 端点未知。"""
+    for s in segs:
+        for m in re.finditer(r"--@sink\s+([A-Za-z_]\w*)\s*:", s.text or ""):
+            if m.group(1).lower() not in _SINK_ENDPOINTS:
+                out.append(LintFinding(
+                    "E_SINK_UNKNOWN", "error", s.line,
+                    "unknown sink endpoint: " + m.group(1)))
+
+
+def _rule_transform_param(segs, out):
+    """E_TRANSFORM_PARAM（SYNTAX §4.10/§6）：transform spec 参数非法。"""
+    for s in segs:
+        for line in (s.text or "").split("\n"):
+            m = re.match(r"^\s*--@transform\s+(.*)$", line)
+            if not m:
+                continue
+            try:
+                _parse_transform_spec(m.group(1).strip(), s.line, "<lint>")
+            except ParseError as e:
+                if "E_TRANSFORM_PARAM" in str(e):
+                    out.append(LintFinding(
+                        "E_TRANSFORM_PARAM", "error", s.line, str(e)))
+
+
+def _rule_dangling_modifier(segs, out):
+    """E_DANGLING_MODIFIER（SYNTAX §6）：修饰符后无段可吸附。"""
+    mod = re.compile(r"--@(?:sql|save|check|depgate|resgate|after|transform|sink|dialect)\b")
+    for s in segs:
+        text = s.text or ""
+        if mod.search(text) and not strip_sql_noise(text).strip():
+            out.append(LintFinding(
+                "E_DANGLING_MODIFIER", "error", s.line,
+                "modifier without a following SQL segment"))
+
+
 def _rule_var_unbound(job, segs, loops, out):
     """W_VAR_UNBOUND（SYNTAX §3/§6）：`${X}` ∉ flow_ctx → 原样透传 + 软提示。
 
@@ -293,6 +355,11 @@ def lint(job, available_dialects=None):
     _rule_uncovered_dep(segs, out)
     _rule_check_legacy(segs, out)
     _rule_unknown_annotation(segs, out)
+    _rule_loop_dangling(job, segs, loops, out)
+    _rule_run_dialect(segs, out)
+    _rule_sink_unknown(segs, out)
+    _rule_transform_param(segs, out)
+    _rule_dangling_modifier(segs, out)
     _rule_var_unbound(job, segs, loops, out)
     _rule_endloop_unclosed(segs, out)
     _rule_dialect_unknown(segs, out, available_dialects)
