@@ -130,8 +130,9 @@
 > **301/305/307/315** + 309 错误三连）。
 > 实测：新增用例 **22/22**；包内树 **220 例 / 2 失败**（仍为 §9-D1 基线既有 Clip 侧 parity，失败集合零新增）；
 > 根树 **203 例 / 0 失败**。
-> **未完成**：S17 其余对拍面（`emit_sql` 逐字节 / `plan.json` 归一化 / 100–327 全量单文件语料）与 **S18**（打包 /
-> `docs/sql/vsql_grammar_v2.md`）。另发现新分歧 **§9-D5**（mbt 的 range-loop `--@loop <名> in A..B` 本仓不支持）。
+> **已收尾（2026-12-03 补充）**：**S18** 完成——`docs/sql/vsql_grammar_v2.md` 落盘、`docs/sql/index.md` 与 `docs/MODULES.md`（公开符号 48→**75**）同步；**打包核验**：`setuptools` 直构 wheel `vools-0.9.1` 成功，解包确认 `vools/sql/vsql/{project,lint}.py` 与 `plan_schema.md` 均在 wheel 内（无 0.9.0 式漏打）。
+> **S17 收敛版门禁**落地（D6 裁定后口径）：`test_vsql_conformance.py` = 语料**可解析率**（65/80 基线 + 15 项 allowlist ratchet：range-loop 6 / `@save` 形态 5 / `@sql` fragment-ref 3 / 其它 1）；工程 DAG 逐字节对拍见 `test_vsql_project_dag.py`（301/305/307/315 + 309 通过）。
+> **未做（受 D6 影响，非本仓范围）**：mbt 的 `emit_sql`/`deps`/`plan` 契约**不移植**（见 §9-D6）。
 
 - **S16** `project.py::build_project(root, dialect) -> Plan`：扫 `project.yaml` + `**/*.vsql`；段序边 + loop 组边 + `--@after` 显式边 → **传递冗余消除（直接前驱）**；`E_AFTER_*` / `E_CYCLE` 校验。
 - **S17** **共享 golden 门禁** `tests/sql/test_vsql_conformance.py`：
