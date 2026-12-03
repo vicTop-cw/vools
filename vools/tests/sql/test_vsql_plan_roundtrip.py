@@ -19,6 +19,11 @@ def _canon(o):
     return json.dumps(o, sort_keys=True, ensure_ascii=False, default=str)
 
 
+def _rt():
+    from vools.sql.vsql import Runtime
+    return Runtime(run_date="20261113", log=lambda m: None)
+
+
 _COMPLEX = (
     "--@var {\nA <- 'x'\n--}\n"
     "--@sql s1\n"
@@ -62,6 +67,65 @@ class TestPlanRoundTrip(object):
     def test_old_plan_without_new_keys_loads(self):
         job = plan_to_job({"version": 1, "src": "x.vsql", "vars": [], "nodes": []})
         assert job.nodes == []
+
+    # --- T0.5.2：旧 v1 plan fixture（双轨读取 + 旧键兼容，零回归）
+
+    def test_old_v1_plan_full_fixture_loads(self):
+        """旧 v1（src/base_dir/source/nodes[]）完整 fixture 仍可装载并 emit。"""
+        old = {
+            "version": 1,
+            "src": "legacy.vsql", "base_dir": "/base",
+            "source": "--@sql a\nSELECT 1;\n",
+            "vars": [{"name": "A", "kind": "str", "value": "x",
+                      "line": 1, "pg": False, "expr": False}],
+            "nodes": [
+                {"kind": "segment", "name": "a", "line": 2,
+                 "text": "SELECT 1;\n", "check": False, "check_mode": None,
+                 "check_opts": {}, "save": None, "loops": [],
+                 "transforms": [], "sinks": [], "dialect": None, "after": []},
+            ],
+        }
+        job = plan_to_job(json.loads(json.dumps(old)))
+        assert job.path == "legacy.vsql"
+        assert job.base_dir == "/base"
+        assert job.source == old["source"]
+        assert job.template == old["source"]          # template/source 同源
+        assert job.nodes[0].name == "a"
+        assert "SELECT 1;" in job.emit_sql(_rt())
+
+    def test_old_pg_key_maps_to_dialect(self):
+        """旧键 pg=true 的 run 变量归一为 dialect=pg（run 家族才生效）。"""
+        plan = {"version": 1, "src": "x.vsql", "vars": [
+            {"name": "X", "kind": "run", "value": "select 1", "line": 1,
+             "pg": True, "expr": False},
+        ], "nodes": []}
+        job = plan_to_job(plan)
+        assert job.var_defs[0].dialect == "pg"
+        assert job.var_defs[0].pg is True
+
+    def test_old_run_file_key_maps_to_run_file(self):
+        """旧键 run_file=true（kind=file）归一为 kind=run_file/run_form=file。"""
+        plan = {"version": 1, "src": "x.vsql", "vars": [
+            {"name": "F", "kind": "file", "value": "f.sql", "line": 1,
+             "run_file": True},
+        ], "nodes": []}
+        job = plan_to_job(plan)
+        assert job.var_defs[0].kind == "run_file"
+        assert job.var_defs[0].run_form == "file"
+
+    def test_plain_var_pg_true_not_mislabeled(self):
+        """普通 str 变量即便携带 pg=true 也不得被误标 pg 方言。"""
+        plan = {"version": 1, "src": "x.vsql", "vars": [
+            {"name": "S", "kind": "str", "value": "v", "line": 1,
+             "pg": True},
+        ], "nodes": []}
+        job = plan_to_job(plan)
+        assert job.var_defs[0].dialect == ""
+
+    def test_version_mismatch_still_rejected(self):
+        with pytest.raises(Exception) as ei:
+            plan_to_job({"version": 2, "src": "x", "vars": [], "nodes": []})
+        assert "version" in str(ei.value)
 
     def test_unicode_sql_stable(self):
         t = "select '中文' as c from db.t;\n"

@@ -1051,10 +1051,22 @@ class Job(object):
         # 注意：不可命名 deps——Job.deps() 是既有的表依赖分析方法（零回归红线）。
         self.dep_decls = list(deps or [])
         self.source = ""        # 模板原文（run_key 用；compile_text 会回填）
+        # SYNTAX §7：新扁平契约产出 `template`、旧 v1 产出 `source`；二者是
+        # 同一模板原文。plan_to_job 双轨回填 source，template 属性取其实，
+        # 使 run_key 对新旧 plan 一致（裁决 B 下游适配）。
         # <~ 文件变量：延迟到段渲染时再注入（循环变量可见）。
         # 编译期即可从 var_defs 推导：外部传 ctx（parallel.run_parallel）时不会
         # 调 eval_vars，若只在 eval_vars 里填，_lazy 会保持空集导致占位符残留。
         self._lazy = set(v.name for v in var_defs if v.kind == "file")
+
+    @property
+    def template(self):
+        """模板原文（SYNTAX §7 `template`）。与 `source` 同源，供下游读取。"""
+        return self.source
+
+    @template.setter
+    def template(self, value):
+        self.source = value
 
     # ---------- 编译期校验 ----------
 
@@ -1393,7 +1405,8 @@ class Job(object):
         """
         import hashlib
         h = hashlib.sha1()
-        for part in [os.path.abspath(self.path), self.source or ""]:
+        # 模板原文：新 plan 契约 `template` / 旧 v1 `source` 同源（裁决 B）。
+        for part in [os.path.abspath(self.path), self.template or ""]:
             h.update(part.encode("utf-8"))
             h.update(b"\x00")
         for k in sorted(ctx.keys()):

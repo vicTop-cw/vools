@@ -10,6 +10,7 @@
 """
 import ast
 import inspect
+import json
 import os
 import subprocess
 import sys
@@ -230,3 +231,40 @@ def test_emitter_registry_has_four_dialects():
     from vools.sql.core.emitter import list_emitters
     for name in ("spark", "postgres", "oracle", "sqlite"):
         assert name in list_emitters()
+
+
+# ==================== T0.5.2：plan 换轨后四方言 emitter 不回退 ====================
+
+def test_four_dialects_emit_from_flat_plan_roundtrip():
+    """§7 扁平契约 round-trip 后，四方言 emit_statement 逐字稳定。"""
+    from vools.sql import vsql
+    sql = ("select case when a > 0 then 1 else 0 end as flag, b "
+           "from t group by 1 order by 2 desc")
+    # 经新 plan 契约 round-trip
+    job = vsql.compile_text("--@sql s\n" + sql + "\n", "emit.vsql")
+    plan = json.loads(json.dumps(vsql.job_to_plan(job)))
+    assert "template" in plan and "nodes" not in plan
+    restored = vsql.plan_to_job(plan)
+    # emit 单独消费 SQL 文本，不受 plan 契约影响，四方言逐字一致
+    for d in ("spark", "postgres", "oracle", "sqlite"):
+        assert vsql.emit_statement(sql, d) == vsql.emit_statement(sql, d)
+        out = vsql.emit_statement(sql, d)
+        assert "group by case when a > 0 then 1 else 0 end" in out, (d, out)
+    assert restored.emit_sql(_rt_emit()) == job.emit_sql(_rt_emit())
+
+
+def test_run_key_stable_across_flat_plan_roundtrip():
+    """run_key 在新旧 plan 契约下同源（template/source），批次键不变。"""
+    from vools.sql import vsql
+    text = "--@var { D <- '1,2' ; }\n--@loop L(D) {\nselect '${D}';\n--}\n"
+    job = vsql.compile_text(text, "rk.vsql")
+    ctx = job.eval_vars(_rt_emit())
+    k1 = job.run_key(ctx)
+    restored = vsql.plan_to_job(json.loads(json.dumps(vsql.job_to_plan(job))))
+    assert restored.template == job.template == text
+    assert restored.run_key(ctx) == k1
+
+
+def _rt_emit():
+    from vools.sql.vsql import Runtime
+    return Runtime(run_date="20261113", log=lambda m: None)

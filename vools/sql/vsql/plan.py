@@ -179,16 +179,35 @@ def job_to_plan(job):
     return out
 
 
+def _var_def_from_rec(v):
+    """单个 VarDef 记录 -> VarDef（SYNTAX §7 旧键 pg/run_file 读取兼容）。
+
+    新契约落 `dialect` + `run_form`；旧 plan 可能只有 `pg`（bool）或
+    `run_file`（bool）。读取侧按「只追加字段、忽略未知键」双轨归一：
+    - `pg=true` 且未给 dialect → dialect="pg"（旧键 pg 兼容）；
+    - `run_file=true` 且 kind=file → kind="run_file"、run_form="file"
+      （旧键 run_file 兼容）。
+    """
+    kind = v.get("kind", "str")
+    dialect = v.get("dialect", "") or ""
+    run_form = v.get("run_form", "") or ""
+    pg = bool(v.get("pg", False))
+    if v.get("run_file") and kind == "file":
+        kind = "run_file"
+        if not run_form:
+            run_form = "file"
+    # pg 旧键只对 run 家族有意义；普通 str/file/expr 不得被误标 pg 方言。
+    if pg and not dialect and kind in ("run", "run_file"):
+        dialect = "pg"
+    return VarDef(
+        v["name"], kind, v["value"], v.get("line", 0),
+        pg=pg, expr=bool(v.get("expr", False)),
+        mapping=dict(v.get("mapping") or {}),
+        dialect=dialect, run_form=run_form)
+
+
 def _var_defs_from_plan(plan):
-    return [
-        VarDef(
-            v["name"], v["kind"], v["value"], v.get("line", 0),
-            pg=bool(v.get("pg", False)), expr=bool(v.get("expr", False)),
-            mapping=dict(v.get("mapping") or {}),
-            dialect=v.get("dialect", "") or "",
-            run_form=v.get("run_form", "") or "")
-        for v in (plan.get("vars") or [])
-    ]
+    return [_var_def_from_rec(v) for v in (plan.get("vars") or [])]
 
 
 def _flat_job_from_plan(plan):

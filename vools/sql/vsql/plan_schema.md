@@ -142,3 +142,17 @@
 
 对应测试：`test_vsql_plan_flat_contract.py`（新增）、`test_plan.py`（圆往返）、
 `test_vsql_project_dag.py`（§5.3 语义键 + §5.5 loop 组边）。
+
+### 下游逐处适配清单（裁决 B：不得静默失效）
+
+| 消费点 | 改动 | 零回归证据 |
+|---|---|---|
+| `plan.py::plan_to_job` | 双轨：新 `segments+template` → `_flat_job_from_plan`；旧 `src/nodes` → `_nodes_from_plan`；旧键 `pg`/`run_file` 归一为 `dialect`/`run_form`（仅 run 家族），普通变量不被误标 | `test_vsql_plan_roundtrip.py` 旧 v1 fixture + pg/run_file 兼容 + version≠1 拒绝 |
+| `parser.py::Job.template` | 新增 `template` 属性别名 `source`（两者同源）；`run_key` 改取 `self.template` | `test_emitter.py::test_run_key_stable_across_flat_plan_roundtrip` |
+| `parallel.py` | 无 plan 结构依赖：经 `job.run_key(ctx)` / `job.path` / `job.eval_vars` 消费，随 `Job.template` 适配自动生效 | `test_vsql.py::test_parallel_groups_and_run_key` + round-trip 批次键一致 |
+| `emitter.py` | 无 plan 结构依赖：仅消费 SQL 文本/`statement_to_ir`，不读 `nodes[]`，故换轨不影响 | `test_emitter.py` 四方言（spark/postgres/oracle/sqlite）逐字一致 + 序数展开 |
+
+**读取侧旧键归一规则**（`_var_def_from_rec`）：
+- `pg=true` 且未给 `dialect`、且 `kind ∈ {run, run_file}` → `dialect="pg"`；
+- `run_file=true` 且 `kind=file` → `kind="run_file"`、`run_form="file"`；
+- 未知键一律忽略（§7），`version != 1` 一律 `PlanError`。
