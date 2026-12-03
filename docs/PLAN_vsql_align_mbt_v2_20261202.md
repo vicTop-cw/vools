@@ -104,6 +104,17 @@
 
 ### P3 语义与静态检查
 
+> **状态：已完成（2026-12-03）**。实测：新增用例 `vools/tests/sql/test_vsql_v2_lint_escape.py` **28 通过 / 1 xfail**；
+> 包内树 `vools/tests/sql` = **198 例 / 2 失败**（仍为 §9-D1 基线既有 Clip 侧 parity，失败集合零新增）；
+> 根树 `tests/sql` = **203 例 / 0 失败**（与 P2 基线逐项一致）。
+> 实施要点：S13 `_parse_check` 的「未识别 mode 头 + 非 k=v/skip/wait」判定为 `legacy`（`target`/`op`/`expected`
+> 三元组对齐 `core/check_parse.mbt` + `emit/plan.mbt::legacy_triplet`），运行时不做闸门、由 lint 报 `W_CHECK_LEGACY`；
+> S14 新增 `vools/sql/vsql/lint.py`（`LintFinding`/`LintReport`/`lint`/`lint_with_severity`/`render_lint_text`
+> + 六码 + `W_CHECK_LEGACY`）+ `runtime.writes_of` 辅助；S15 修 `_mask_escapes` 的 `{{...}}` **成对**语义
+> （对齐 `core/render.mbt::write_brace_escaped`：无配对 `{{` / 孤立 `}}` 保持字面量）。
+> 遗留：`E_SQL_DUP` 在本仓 `validate()` 已先期致命（lint 规则作纵深防御，单测手工构造 Job）；混合嵌套
+> `{{a${dt}}}` 与 mbt 仍有偏差，登记为 **§9-D4**。
+
 - **S13** 检查站 `legacy` 模式 + `W_CHECK_LEGACY`。
 - **S14** 静态 lint 规则集（第 11 项六码）+ `lint:` severity 配置块。
 - **S15** 占位符转义逐格对拍（`$$` / `$${X}` / `{{X}}` / 混合嵌套），与 mbt `escape-wins` 语义一致。
@@ -166,6 +177,7 @@
 | D1 | `@var` 条目**行尾 `;`** | v2（vsql-mbt）**可省**；本仓已放宽（可省可带）；**Clip 仍强制要求 `;`** | 已放宽（对齐 v2）。**遗留**：Clip 侧遇到省略 `;` 的模板会抛 `ParseError: 变量定义必须以 ; 结尾`——`vools/tests/sql/test_vsql.py::test_a2_1_*` 两个**与 Clip 对照的 parity 测试**因此对 Clip 侧红（**基线即红，非本仓回归**：基线失败 11 例 = 本仓新用例 9 + 这两例）。三方口径需统一：建议 Clip 同步放宽（v2 为准），或本仓回退——**待人工拍板**。 |
 | D2 | 测试树有**两套** | 根 `tests/sql`（203 例，旧树）与包内 `vools/tests/sql`（148→166 例，11-30 批次起的同族） | 本次 v2 语法用例落**包内树**（`test_vsql_v2_grammar.py`）；两棵树需一次合并/口径统一（登记为后续清理项）。 |
 | D3 | **未知注解**的处置 | vsql-mbt：未知 `--@x` 一律 **Raw 透传**（不报错）；本仓：未知注解**严格报错**（防呆）。S8 按规格只给 `--@etl` 开透传特例 | 保持本仓严格（避免 `--@chekc` 类笔误被静默吞掉）；`--@etl` 特例已实现。**待人工拍板**：是否全量放开透传以与 mbt 严格对齐。 |
+| D4 | `{{...}}` 内嵌 `${X}` 的混合嵌套 | `{{a${dt}}}`：mbt 渲染为 `{{a2026-11-28}}`（块被 `$` 切分 → 花括号保持字面 + 变量照常替换）；本仓给 `{{a{dt}}}`（`vicText.formatEx` 的 `(?!})` 前瞻使紧跟 `}}` 的 `{dt}` 不替换） | 纯逃逸格（`$$`/`$${X}`/`{{X}}`/未配对）**已逐格对齐**；仅「`{{}}` 内含 `${X}`」这一混合格残留偏差，属 `formatEx`（外部 `vicText`）语义所致，非 `_mask_escapes` 问题。测试以 `xfail` 锁定预期，待后续评估（改 `formatEx` 影响面大）——**待人工拍板**。 |
 
 ## 8. 附：本计划立即可执行的第一刀
 
