@@ -827,6 +827,30 @@ def _parse_var_line(s, ln, path):
     return VarDef(name, "expr", raw_val, ln)
 
 
+# v0 检查站运算符（对齐 vsql-mbt emit/plan.mbt::is_check_op）。
+_CHECK_OPS = (">", ">=", "<", "<=", "==", "!=", "=",
+              "in", "exists", "contains")
+
+
+def _legacy_triplet(s):
+    """从 v0 `<target> <op> <expected>` 语法里还原三元组。
+
+    对齐 vsql-mbt emit/plan.mbt::legacy_triplet：从第 2 个 token 起找第一个
+    运算符，其前为 target、本身为 op、其后为 expected（各按空格重连）。
+    找不到运算符时返回三个空串。
+    """
+    parts = s.split()
+    op_pos = -1
+    for i in range(1, len(parts)):
+        if parts[i] in _CHECK_OPS:
+            op_pos = i
+            break
+    if op_pos < 1:
+        return ("", "", "")
+    return (" ".join(parts[:op_pos]), parts[op_pos],
+            " ".join(parts[op_pos + 1:]))
+
+
 def _parse_check(rest, path, ln):
     """@check / @depgate / @resgate 的选项解析。
 
@@ -840,6 +864,10 @@ def _parse_check(rest, path, ln):
           --@check assert [expect=>0] [meta]
       tb（单表规则）：--@check rule=KEY / --@check tb=db.tb [part=latest]
           [metric=count] [col=..] [op=>=] [thr=..]
+      legacy（v0 弃用）：--@check <target> <op> <expected>（如 `rows_loaded > 0`）。
+          对齐 vsql-mbt core/check_parse.mbt §1：mode 头不是已知模式、且不是
+          k=v / skip / wait 时判定为 legacy，整段透传；运行时不做闸门，
+          由静态 lint 报 `W_CHECK_LEGACY`。
     """
     o = {"mode": "meta", "skip": False, "need": None, "expect": None,
          "meta": False, "wait": None, "min": None, "max": None,
@@ -855,6 +883,16 @@ def _parse_check(rest, path, ln):
     elif s.startswith("assert"):
         o["mode"] = "assert"
         s = s[6:].strip()
+    else:
+        # v0 legacy `<target> <op> <expected>`（弃用）。排除结构化写法：
+        # k=v（含 `=`）、裸 `skip`、`wait(...)` 一律按选项继续解析（等价 mbt
+        # 的「无 mode 头的 depgate」）。空 spec 也走选项解析（mode 保持 meta）。
+        first = s.split()[0] if s.split() else ""
+        is_option = ("=" in first) or (first == "skip") or first.startswith("wait")
+        if s and not is_option:
+            o["mode"] = "legacy"
+            o["target"], o["op"], o["expected"] = _legacy_triplet(s)
+            return o
     m = re.match(r"^wait\s*\(([^)]*)\)", s)
     if m:
         w = {}
@@ -1278,7 +1316,11 @@ class Job(object):
         # ---- 前置检查：depgate（默认）/ tb 规则 / resgate ----
         need_result = False
         if (seg.check or check) and not opts.get("skip"):
-            if seg.check_mode == "result":
+            if seg.check_mode == "legacy":
+                # v0 legacy `<target> <op> <expected>`（弃用）：运行时不做闸门，
+                # 由静态 lint 报 W_CHECK_LEGACY；保持执行路径零侵入。
+                log("[%s] legacy @check（v0 弃用，跳过闸门）" % tag)
+            elif seg.check_mode == "result":
                 need_result = True          # 显式结果核验
             elif opts.get("rule") or opts.get("tb"):
                 self._tb_check(rt, tag, opts, log)
