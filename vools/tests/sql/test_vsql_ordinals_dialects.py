@@ -69,6 +69,24 @@ def test_ordinal_having_boundary_keeps_spaces():
     assert "group bycase" not in out and "bya" not in out
 
 
+def test_ordinal_multi_statement_does_not_leak_across():
+    """多语句：只展开第一条；后续语句不得套用第一条的 SELECT 项（防串味错值）。"""
+    sql = "select a, b from t group by 1; select c, d from u order by 2"
+    out = O.expand_ordinals(sql)
+    assert out == "select a, b from t group by a; select c, d from u order by 2"
+
+
+def test_ordinal_trailing_semicolon_single_statement():
+    assert O.expand_ordinals("select a, b from t group by 1;") == \
+        "select a, b from t group by a;"
+
+
+def test_ordinal_select_star_not_expanded():
+    """`select *` 的序数不展开：`group by *` 非法，宁可不展开。"""
+    s = "select * from t group by 1"
+    assert O.expand_ordinals(s) == s
+
+
 # ==================== SQLite 真连库：序数展开后可跑 ====================
 
 def test_sqlite_real_group_by_ordinal_expanded():

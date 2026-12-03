@@ -48,6 +48,9 @@ _UNPARSEABLE = {
     "310_lint_multi_errors.vsql": "D5 range-loop",
     "311_lint_loop_ok.vsql": "D5 range-loop",
     "418_preflight_unclosed_loop.vsql": "D5 range-loop",
+    # mbt loop 体**无 `{`**（`--@endloop` 收尾）——canonical = `{ … --}`（Clip/vools +
+    # mbt 自家 AGENTS §4）。外部新增（2026-12-03 10:04），非本仓吸收。
+    "105b_plan_loops_paren.vsql": "mbt loop 无 {（--@endloop 收尾）",
     # D8 @save 裸路径（mbt 自造；canonical = dir:'..' / 引号路径）
     "06_save_consumed.vsql": "D8 @save 裸路径",
     "106_plan_saves.vsql": "D8 @save 裸路径+堆叠",
@@ -100,5 +103,5 @@ class TestCorpusParseRate(object):
     def test_allowlist_is_documented(self):
         """允许清单每项都要有理由、且规模变化需显式同步。"""
         assert all(bool(r) for r in _UNPARSEABLE.values())
-        assert len(_UNPARSEABLE) == 15, (
-            "allowlist 规模变化需同步说明：%d != 15" % len(_UNPARSEABLE))
+        assert len(_UNPARSEABLE) == 16, (
+            "allowlist 规模变化需同步说明：%d != 16" % len(_UNPARSEABLE))

@@ -276,6 +276,11 @@ def _replace_ordinals(body, exprs):
             out.append(item)
             continue
         new = exprs[idx - 1]
+        # `select *` 的序数不展开：`group by *` / `order by t.*` 均为非法 SQL，
+        # 宁可不展开（保持原序数），也不产出坏 SQL。
+        if new.strip() == "*" or new.strip().endswith(".*"):
+            out.append(item)
+            continue
         if tail:
             new += " " + tail
         out.append(new)
@@ -283,16 +288,60 @@ def _replace_ordinals(body, exprs):
     return (",".join(out) if changed else body), changed
 
 
+def _top_level_semicolon(sql):
+    """第一个顶层 `;` 的位置（跳过括号/字符串/注释）；无则返回 len(sql)。"""
+    depth, quote, i, n = 0, None, 0, len(sql)
+    while i < n:
+        ch = sql[i]
+        if quote:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == quote:
+                if i + 1 < n and sql[i + 1] == quote:
+                    i += 2
+                    continue
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"', "`"):
+            quote = ch
+            i += 1
+            continue
+        if sql.startswith("--", i):
+            j = sql.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        if sql.startswith("/*", i):
+            j = sql.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        elif ch == ";" and depth == 0:
+            return i
+        i += 1
+    return n
+
+
 def expand_ordinals(sql):
     """把顶层 GROUP BY / ORDER BY 的数字序数展开成 SELECT 表达式本体。
 
     解析失败或无可展开项时原样返回（零侵入）。WITH / CTE 内的顶层 SELECT
     会被正确识别；子查询内的序数不处理（其 SELECT 列表在另一层作用域）。
+    多语句输入按**顶层 `;`** 逐条处理（不做跨语句串味——曾用第一条的 SELECT
+    项去展开后续语句的序数，产出错值）。
     """
     if not sql or not isinstance(sql, str):
         return sql
     if not re.search(r"(?i)\b(group\s+by|order\s+by)\b", sql):
         return sql
+    # 顶层 `;` 切分：只对第一条语句展开，其余原样保留（防跨语句串味）。
+    semi = _top_level_semicolon(sql)
+    if semi < len(sql):
+        return expand_ordinals(sql[:semi]) + sql[semi:]
     words = list(_iter_top_words(sql))
     if not words:
         return sql

@@ -45,6 +45,8 @@
 
 **表名识别**：`deps_of` / `writes_of` 支持**反引号**标识符（如 `` `dwh`.`qt1` `` → `dwh.qt1`，剥壳，对齐 vsql-mbt `deps.mbt::strip_backticks`）；`strip_sql_noise` **不把反引号当字符串引号**。
 
+**序数展开**（`expand_ordinals`，方言无关）：`GROUP BY` / `ORDER BY` 的数字序数展开为 SELECT 表达式本体（去别名）；多语句按**顶层 `;`** 逐条处理（不跨语句串味）；`select *` 的序数**不展开**（`group by *` 非法）；解析不确定时原样返回。
+
 ## 六、plan.json（v1，只追加）
 
 `job_to_plan` 产出；**v1 只追加、不删除/改名**。追加键：`vars.dialect/run_form`、段级 `kind="block"` + `transforms`/`sinks`/`dialect`/`after`、`loops.mode`（字面量 ≤100 → `static`）。旧 plan（缺新键）仍可 `plan_to_job` 装载。详见 `vools/sql/vsql/plan_schema.md`。
