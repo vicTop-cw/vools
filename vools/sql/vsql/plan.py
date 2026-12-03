@@ -56,7 +56,7 @@ def job_to_plan(job):
     """Job -> plan dict（schema v1）。字段见 plan_schema.md。"""
     # v2：先为 loop 标注展开策略（static|dynamic），再序列化。
     _annotate_loop_modes(job.nodes, job.var_defs)
-    return {
+    out = {
         "version": SCHEMA_VERSION,
         "src": job.path,
         "base_dir": job.base_dir,
@@ -79,6 +79,11 @@ def job_to_plan(job):
         ],
         "nodes": _nodes_to_plan(job.nodes),
     }
+    # v1 追加（SYNTAX §4.13）：仅在真的声明 --@dep 时落键，
+    # 保证无 dep 的旧 golden plan 逐字零漂移（追加字段按真源只读方忽略）。
+    if getattr(job, "dep_decls", None):
+        out["deps"] = [dict(d) for d in job.dep_decls]
+    return out
 
 def plan_to_job(plan):
     """plan dict -> Job（schema 校验失败抛 PlanError）。"""
@@ -104,6 +109,7 @@ def plan_to_job(plan):
     job = Job(plan["src"], plan.get("base_dir") or "", var_defs, nodes)
     # v1 追加字段（向前兼容）：缺该字段的旧 plan 仍可装载，source 留空。
     job.source = plan.get("source", "") or ""
+    job.dep_decls = [dict(d) for d in (plan.get("deps") or [])]
     job.validate()
     return job
 
@@ -132,7 +138,7 @@ def _nodes_to_plan(nodes):
     out = []
     for n in nodes:
         if isinstance(n, Segment):
-            out.append({
+            d = {
                 # v1 追加（2026-12-02 对齐 vsql-mbt v2）：`@block` 段 kind="block"，
                 # 普通段仍为 "segment"（旧读取方按 "segment" 分支不受影响）。
                 "kind": "block" if getattr(n, "is_block", False) else "segment",
@@ -149,7 +155,16 @@ def _nodes_to_plan(nodes):
                 "sinks": list(getattr(n, "sinks", []) or []),
                 "dialect": getattr(n, "dialect", None),
                 "after": [dict(d) for d in (getattr(n, "afters", []) or [])],
-            })
+            }
+            # v1 追加（SYNTAX §4.7 / §4.6）：仅实际用到时才落键——堆叠 save
+            # 超过一条、或存在 --@include 时；无新形态的旧 golden 逐字零漂移。
+            saves = getattr(n, "saves", None) or []
+            if len(saves) > 1:
+                d["saves"] = [list(s) for s in saves]
+            includes = getattr(n, "includes", None) or []
+            if includes:
+                d["includes"] = list(includes)
+            out.append(d)
         elif isinstance(n, LoopNode):
             out.append({
                 "kind": "loop",
@@ -178,6 +193,10 @@ def _nodes_from_plan(nodes):
             seg.check_opts = n.get("check_opts") or {}
             save = n.get("save")
             seg.save = (save[0], save[1]) if save else None
+            # v1 追加键：新 plan 读 saves/includes；缺键的旧 plan 回落到单 save。
+            seg.saves = ([tuple(s) for s in n["saves"]] if "saves" in n
+                         else ([seg.save] if seg.save else []))
+            seg.includes = list(n.get("includes") or [])
             seg.loops = [(p[0], p[1]) for p in (n.get("loops") or [])]
             seg.transforms = list(n.get("transforms") or [])
             seg.sinks = list(n.get("sinks") or [])
@@ -193,6 +212,10 @@ def _nodes_from_plan(nodes):
             seg.check_opts = n.get("check_opts") or {}
             save = n.get("save")
             seg.save = (save[0], save[1]) if save else None
+            # v1 追加键：新 plan 读 saves/includes；缺键的旧 plan 回落到单 save。
+            seg.saves = ([tuple(s) for s in n["saves"]] if "saves" in n
+                         else ([seg.save] if seg.save else []))
+            seg.includes = list(n.get("includes") or [])
             seg.loops = [(p[0], p[1]) for p in (n.get("loops") or [])]
             seg.transforms = list(n.get("transforms") or [])
             seg.sinks = list(n.get("sinks") or [])

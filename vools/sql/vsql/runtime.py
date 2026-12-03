@@ -950,6 +950,17 @@ class Runtime(object):
             out = out.replace(k, v)
         return out
 
+    def resolve_fragment(self, path, base_dir):
+        """SYNTAX §4.6：读入 `--@include` 片段原文（变量替换由统一 render 完成）。
+
+        相对路径以 job.base_dir 解析；缺失文件 fail-closed 报 E_SQL_NO_FILE。
+        """
+        p = path if os.path.isabs(path) else os.path.join(base_dir or "", path)
+        if not os.path.isfile(p):
+            raise VsqlError("[E_SQL_NO_FILE] @include 片段不存在：%s" % p)
+        with open(p, "r", encoding="utf-8") as f:
+            return f.read()
+
     # ---------- 检查站 ----------
 
     def prod_date(self):

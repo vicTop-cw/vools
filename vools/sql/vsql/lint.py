@@ -155,11 +155,13 @@ def _rule_parallel_var(job, loops, out):
 def _rule_save_no_write(segs, out):
     """E_SAVE_NO_WRITE：`--@save` 前置到一个无写表语句的 `@block`。"""
     for s in segs:
-        if s.is_block and s.save and not writes_of(s.text):
-            out.append(LintFinding(
-                "E_SAVE_NO_WRITE", "error", s.line,
-                "--@save attached to a block with no write statement: "
-                + str(s.save[1])))
+        saves = getattr(s, "saves", None) or ([s.save] if s.save else [])
+        if s.is_block and saves and not writes_of(s.text):
+            for _mode, target in saves:
+                out.append(LintFinding(
+                    "E_SAVE_NO_WRITE", "error", s.line,
+                    "--@save attached to a block with no write statement: "
+                    + str(target)))
 
 
 def _rule_order_conflict(segs, out):

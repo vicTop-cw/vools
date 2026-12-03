@@ -90,7 +90,11 @@ class Segment(object):
         self.check = False
         self.check_mode = None    # 'meta' | 'assert'
         self.check_opts = {}
-        self.save = None          # (mode, target)  mode: dir | file
+        self.save = None          # 兼容视图：首条 (mode, target)；mode: dir | file
+        # SYNTAX §4.7：一段可堆叠多条 --@save，单条永远只产一个文件。
+        self.saves = []           # [(mode, target), ...] 声明顺序
+        # SYNTAX §4.6：片段内联（render 期读入并参与统一变量替换；不兼任段名）。
+        self.includes = []        # [path, ...] 声明顺序
         self.loops = []           # 外层 [(loop_name, var)]（编译期已知）
         # v2（2026-12-02 对齐 vsql-mbt）：`@block NAME { ... --}` 产出的原子段。
         # 段内多语句合并为一个节点，执行期顺序跑；plan.json 侧只在 v2 追加
@@ -408,9 +412,10 @@ def compile_text(text, path="<text>"):
     stack = []                 # [(container_list, kind, obj)]
     var_defs = []
 
-    pending = {"check": None, "name": None, "save": None, "block": None,
-               "after": None, "transforms": None, "sinks": None,
-               "dialect": None}
+    pending = {"check": None, "name": None, "save": None, "saves": None,
+               "includes": None, "block": None, "after": None,
+               "transforms": None, "sinks": None, "dialect": None}
+    dep_decls = []               # SYNTAX §4.13：顶层 --@dep（进闸门清单、不建边）
     buf = []
     buf_line = 0
 
@@ -430,7 +435,10 @@ def compile_text(text, path="<text>"):
             seg.check_mode = ck.get("mode")
             seg.check_opts = ck
             seg.name = pending["name"]
-            seg.save = pending["save"]
+            saves = list(pending["saves"] or [])
+            seg.saves = saves
+            seg.save = saves[0] if saves else None   # 兼容视图（旧代码/旧 golden）
+            seg.includes = list(pending["includes"] or [])
             seg.is_block = bool(pending.get("block"))
             seg.afters = pending["after"] or []
             seg.transforms = pending["transforms"] or []
@@ -443,6 +451,8 @@ def compile_text(text, path="<text>"):
         pending["check"] = None
         pending["name"] = None
         pending["save"] = None
+        pending["saves"] = None
+        pending["includes"] = None
         pending["block"] = None
         pending["after"] = None
         pending["transforms"] = None
@@ -480,7 +490,8 @@ def compile_text(text, path="<text>"):
                         buf_line = ln
                     buf.append(tail)
                 if not has_sql(buf) and (
-                        pending["check"] or pending["name"] or pending["save"]):
+                        pending["check"] or pending["name"] or pending["saves"]
+                        or pending["includes"]):
                     err("修饰符没有作用到任何 SQL 段（块结尾前缺少 SQL）", ln)
                 flush()
                 stack.pop()
@@ -501,6 +512,16 @@ def compile_text(text, path="<text>"):
             raise Unsupported(
                 "%s:%d  @block 体内不支持注解 @%s（块体应为纯 SQL）"
                 % (path, ln, name))
+
+        # SYNTAX §4.13：顶层 --@dep 声明——与 --@after 同族但不建 DAG 边。
+        # 只做结构化并进入闸门清单（Job.deps / DagGraph.dep_gates），
+        # 不吸附到紧随段、不写 pending，故与 --@after 跨文件形态明确区分。
+        if name == "dep":
+            if not rest:
+                err("[E_DEP_EMPTY] @dep 需要依赖声明", ln)
+            dep_decls.append({"raw": rest, "line": ln})
+            i += 1
+            continue
 
         # 遇到新注解先收尾上一段（修饰符只作用于紧随的 SQL 段）
         flush()
@@ -698,15 +719,47 @@ def compile_text(text, path="<text>"):
             i += 1
             continue
 
+        # SYNTAX §4.6：`--@include <path>` 片段内联；不兼任段名，未知注解透传
+        # 的既有分支不受影响（include 是已知注解，在此结构化）。
+        if name == "include":
+            if not rest:
+                err("[E_INCLUDE_EMPTY] @include 需要片段路径", ln)
+            p = _unquote(rest)
+            if p is None:
+                if rest.startswith(("'", '"')):
+                    err("[E_INCLUDE_EMPTY] @include 路径引号不闭合", ln)
+                p = rest.strip()
+            if not p:
+                err("[E_INCLUDE_EMPTY] @include 需要片段路径", ln)
+            pending["includes"] = (pending["includes"] or []) + [p]
+            i += 1
+            continue
+
         if name == "save":
-            m = re.match(r"^dir\s*:\s*'([^']*)'$", rest)
+            # SYNTAX §4.7：dir:'目录' / '完整路径.sql' / 裸路径兼容形态；
+            # 堆叠合法（一段多条），单条永远只产一个文件。
+            if not rest:
+                err("[E_SAVE_EMPTY] @save 需要路径", ln)
+            m = re.match(r"^dir\s*:\s*(.*)$", rest)
             if m:
-                pending["save"] = ("dir", m.group(1))
+                d = _unquote(m.group(1))
+                if d is None:
+                    err("[E_SAVE_SYNTAX] dir: 后必须是引号目录：dir:'目录'", ln)
+                if not d.strip():
+                    err("[E_SAVE_EMPTY] @save dir: 目录不能为空", ln)
+                item = ("dir", d)
             else:
                 p = _unquote(rest)
                 if p is None:
-                    err("@save 需要 dir:'目录' 或 'xxx.sql'", ln)
-                pending["save"] = ("file", p)
+                    if rest.startswith(("'", '"')):
+                        err("[E_SAVE_SYNTAX] @save 路径引号不闭合", ln)
+                    p = rest.strip()
+                if not p:
+                    err("[E_SAVE_EMPTY] @save 需要路径", ln)
+                if not (p.lower().endswith(".sql") or "/" in p or "\\" in p):
+                    err("[E_SAVE_SYNTAX] @save 需要 'xxx.sql' 或 dir:'目录' 形态", ln)
+                item = ("file", p)
+            pending["saves"] = (pending["saves"] or []) + [item]
             i += 1
             continue
 
@@ -739,16 +792,16 @@ def compile_text(text, path="<text>"):
         continue
 
     if not has_sql(buf) and (
-            pending["check"] or pending["name"] or pending["save"]
-            or pending["transforms"] or pending["sinks"]
-            or pending["dialect"]):
+            pending["check"] or pending["name"] or pending["saves"]
+            or pending["includes"] or pending["transforms"]
+            or pending["sinks"] or pending["dialect"]):
         raise ParseError("%s:%d  文件结尾的修饰符没有作用到任何 SQL 段" % (path, n))
     flush()
     if stack:
         kind, obj = stack[-1][1], stack[-1][2]
         raise ParseError("%s:%d  %s 块未闭合" % (path, obj.line, "@" + kind))
 
-    job = Job(path, base_dir, var_defs, root)
+    job = Job(path, base_dir, var_defs, root, deps=dep_decls)
     job.source = text           # 模板原文：parallel 批次键 run_key 用（对齐 Clip）
     job.validate()
     return job
@@ -957,11 +1010,14 @@ def _parse_check(rest, path, ln):
 # ---------------------------------------------------------------- Job
 
 class Job(object):
-    def __init__(self, path, base_dir, var_defs, nodes):
+    def __init__(self, path, base_dir, var_defs, nodes, deps=None):
         self.path = path
         self.base_dir = base_dir
         self.var_defs = var_defs
         self.nodes = nodes
+        # SYNTAX §4.13：顶层 --@dep 声明（{"raw", "line"}），只进闸门清单不建边。
+        # 注意：不可命名 deps——Job.deps() 是既有的表依赖分析方法（零回归红线）。
+        self.dep_decls = list(deps or [])
         self.source = ""        # 模板原文（run_key 用；compile_text 会回填）
         # <~ 文件变量：延迟到段渲染时再注入（循环变量可见）。
         # 编译期即可从 var_defs 推导：外部传 ctx（parallel.run_parallel）时不会
@@ -984,13 +1040,14 @@ class Job(object):
                     raise ParseError("%s:%d  @sql 名字重复：%s"
                                      % (self.path, seg.line, seg.name))
                 sql_names.append(seg.name)
-            if seg.save and seg.save[0] == "file" and seg.loops:
-                target = seg.save[1]
-                if not any(("${%s}" % lv) in target or ("{%s}" % lv) in target
-                           or ("$" + lv) in target for _ln, lv in seg.loops):
-                    raise ParseError(
-                        "%s:%d  @loop 内的 @save 文件路径必须含循环变量（如 ${%s}），否则会互相覆盖"
-                        % (self.path, seg.line, seg.loops[0][1]))
+            # SYNTAX §4.7：堆叠逐条校验——每条 file save 都必须含循环变量。
+            for mode, target in (seg.saves or ([seg.save] if seg.save else [])):
+                if mode == "file" and seg.loops:
+                    if not any(("${%s}" % lv) in target or ("{%s}" % lv) in target
+                               or ("$" + lv) in target for _ln, lv in seg.loops):
+                        raise ParseError(
+                            "%s:%d  @loop 内的 @save 文件路径必须含循环变量（如 ${%s}），否则会互相覆盖"
+                            % (self.path, seg.line, seg.loops[0][1]))
         return True
 
     def _iterate_static(self):
@@ -1097,6 +1154,12 @@ class Job(object):
     def _do_render(self, rt, ctx, seg, vals):
         c = ctx.child(vals)
         text = seg.text
+        # SYNTAX §4.6：render 期读入 --@include 片段并前置到段正文；
+        # 变量替换与转义由下方统一 rt.render 一次完成（循环变量/文件变量同样可见）。
+        if getattr(seg, "includes", None):
+            head = [rt.resolve_fragment(p, self.base_dir) for p in seg.includes]
+            if head:
+                text = "\n".join(head) + "\n" + text
         # 文件变量延迟注入：先把文件内容替换进正文，再统一渲染一次，
         # 这样文件里的 ${VAR} 也能拿到 @loop 的当前迭代值（方案A）。
         if self._lazy:
@@ -1342,8 +1405,8 @@ class Job(object):
                 # 全局 check=True 的无注解段（seg.check=False）不做 result 检查。
                 need_result = bool(seg.check and opts.get("result") is not False)
 
-        if seg.save:
-            mode, target = seg.save
+        # SYNTAX §4.7：逐条落盘——一段多条 save 产多个文件，单条只产一个。
+        for mode, target in (seg.saves or ([seg.save] if seg.save else [])):
             tgt = rt.render(target, c) if ("$" in target or "{" in target) else target
             rt.save_sql(sql, tgt, seg.name, disp)
 

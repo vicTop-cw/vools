@@ -75,12 +75,14 @@ class DagGraph(object):
     """工程级段序 DAG：节点（含直接前驱）+ 最小化告警 + 已解析配置。"""
 
     def __init__(self, nodes, warnings, dialect="", dialects=None,
-                 lint_severity=None):
+                 lint_severity=None, dep_gates=None):
         self.nodes = list(nodes)
         self.warnings = list(warnings)
         self.dialect = dialect
         self.dialects = list(dialects) if dialects is not None else ["sqlite"]
         self.lint_severity = list(lint_severity or [])
+        # SYNTAX §4.13：顶层 --@dep 闸门清单（只声明、不建边）。
+        self.dep_gates = list(dep_gates or [])
 
     def node(self, key):
         for n in self.nodes:
@@ -152,6 +154,13 @@ def build_dag(files):
     """
     registry = [(name, _file_segments(job)) for name, job in files]
 
+    # SYNTAX §4.13：--@dep 只进闸门清单，绝不参与下方建边。
+    dep_gates = []
+    for name, job in files:
+        for d in (getattr(job, "dep_decls", None) or []):
+            dep_gates.append({"file": name, "dep": d.get("raw", ""),
+                              "line": d.get("line", 0)})
+
     edges = []                  # [(from, to, is_after)]，按 (from,to) 去重
     edge_set = set()
     after_set = set()           # 显式 after 的 (from,to) 对（去重）
@@ -222,7 +231,7 @@ def build_dag(files):
             deps = sorted(e[0] for e in kept if e[1] == key)
             nodes.append(DagNode(key, name, j,
                                  getattr(seg, "name", None) or "", deps))
-    return DagGraph(nodes, warnings)
+    return DagGraph(nodes, warnings, dep_gates=dep_gates)
 
 
 def _reaches(edges, src, dst):
