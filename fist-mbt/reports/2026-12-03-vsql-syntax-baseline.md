@@ -38,7 +38,6 @@ python -m pytest -o addopts="" -q vools/tests/sql
 263 passed, 13 warnings in 6.50s
 ```
 
-另以项目默认 addopts 复跑 `python -m pytest -q vools/tests/sql`：进度到 `[100%]`，exit=0，无 F（failure）无 E（error）。263 = 72×3 + 47，与计划 §0 基线一致。
 
 警告为非判据项：`asyncio_mode` 未知配置警告、`runtime.py:358` 的 `maxsplit` 位置参数弃用警告、花括号转义相关警告；零 F/E。
 
@@ -66,3 +65,64 @@ python -m pytest -o addopts="" -q vools/tests/sql
 ## 5. 结论
 
 P0 基线冻结成立：真源版本锁定、263 例 exit=0 全绿、工作区（纳入计划文件后）干净。后续 P1–P5 以本文件与计划 §3/§4/§5 为唯一判据基线，任何偏差按真源条款号登记。
+
+---
+
+## 6. 独立复核节（T0.1.2，与 T0.1.1 互为复核，不重复实现）
+
+复核时点：2026-12-03；复核人：syntax-executor-gp（FIST 叶 T0.1.2）。
+
+### 6.1 SYNTAX 真源 sha256（独立重算）
+
+命令（cwd `E:/IDEProjects/AI/vsql-mbt`）：`sha256sum SYNTAX/vsql_syntax.md`
+
+```
+b46a12b2a2c3ffd245e203d6b6f570e53bd4a3d80a24d3bac3ba50b47e8ec314 *SYNTAX/vsql_syntax.md
+```
+
+与 §1 记录逐字一致，真源在 T0.1.1→T0.1.2 之间未被改动。
+
+### 6.2 vsql-mbt 当前 HEAD
+
+命令：`git rev-parse --short HEAD` + `git log --oneline -3`
+
+```
+ce6e979
+ce6e979 feat(cli): run 子命令骨架——执行就绪产物输出(R1 合规)
+4e35f65 docs(reports): W8-0 spike 第二段实证——sqlite3.c amalgamation 静态编入 musl 二进制
+f19248a docs(syntax): 三方 handoff 文档 + plan.db 消费方执行路径样例
+```
+
+计划 §0 所列五个定稿提交仍全部可达；HEAD 未回退、未跳跃。
+
+### 6.3 vools/tests/sql 263 例逐字输出
+
+命令：`python -m pytest -o addopts="" -q vools/tests/sql`
+
+```
+........................................................................ [ 27%]
+........................................................................ [ 54%]
+........................................................................ [ 82%]
+...............................................                          [100%]
+263 passed, 13 warnings in 6.50s
+```
+
+exit=0，无 F（failed）、无 E（error）。警告项同 §2，均非判据。
+
+### 6.4 git status 干净（文本截图）
+
+T0.1.1 提交 `de28fa93` 之后（`git status --porcelain=v1 -uall`，无输出即为空）：
+
+```
+(empty output — clean working tree)
+```
+
+`git log --oneline -1`：
+
+```
+de28fa93 docs(vsql): T0.1.1 P0 基线冻结报告与真源对齐计划落库
+```
+
+### 6.5 复核结论
+
+真源版本锁定、sha256 一致、263 例 exit=0、工作区干净四项全部独立复现；与 T0.1.1 报告互为复核，无重复实现、无判据放宽。P0 冻结继续生效。
