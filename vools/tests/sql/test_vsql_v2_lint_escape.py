@@ -323,3 +323,44 @@ class TestDialectCodes(object):
                      extra_ns={"dialects": ["pg"]})
         job = _job("--@dialect pg\nselect 1;\n")
         assert job.run(rt, dry_run=True)["dry_run"] == 1
+
+
+# ------------------------- P2 引用绑定与六占位符逐格对拍（SYNTAX §2/§3.2）
+
+class TestReferenceBindingAndGrid(object):
+
+    def _rt(self):
+        return Runtime(run_date="20261113", log=lambda m: None)
+
+    def test_reference_binding_from_base_ctx(self):
+        job = _job("--@var { run_date <- run_date ; }\nselect '${run_date}' ;\n")
+        out = job.emit_sql(self._rt())
+        assert "20261113" in out
+        assert "${run_date}" not in out
+
+    def test_reference_binding_prefers_flow_ctx(self):
+        job = _job("--@var { A <- 'flow' ; B <- A ; }\nselect '${B}' ;\n")
+        assert "'flow'" in job.emit_sql(self._rt())
+
+    def test_file_var_delayed_to_segment_render(self):
+        import os
+        import tempfile
+        d = tempfile.mkdtemp(prefix="vsql_delay_")
+        with open(os.path.join(d, "f.sql"), "w", encoding="utf-8") as f:
+            f.write("select '${D}' ;\n")
+        text = ("--@var { D <- '1,2' ; S <~ 'f.sql' ; }\n"
+                "--@loop L(D) {\n--@sql s\n${S}\n--}\n")
+        out = compile_text(text, os.path.join(d, "a.vsql")).emit_sql(self._rt())
+        assert "select '1'" in out and "select '2'" in out
+
+    @pytest.mark.parametrize("src,expected", [
+        ("${X}", "V"),
+        ("$${X}", "${X}"),
+        ("$$", "$"),
+        ("{{X}}", "{X}"),
+        ("{{a${X}}}", "{{aV}}"),
+        ("{{$X}}", "{{$X}}"),
+    ])
+    def test_six_placeholder_grid(self, src, expected):
+        job = _job("--@var { X <- 'V' ; }\nselect '%s' ;\n" % src)
+        assert expected in job.emit_sql(self._rt())

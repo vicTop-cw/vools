@@ -1138,6 +1138,20 @@ class Job(object):
                 sql = rt.eval_expr(v.value, ctx) if v.expr else v.value
                 self._bind_run(rt, ctx, v, sql)
             else:
+                # SYNTAX §3.2 引用绑定：右值先查 flow_ctx、再查 base_ctx；
+                # 命中即写入 flow_ctx，本次渲染生效（显式结构，非隐式 namespace 兜底）。
+                mref = re.match(r"^\s*([A-Za-z_]\w*)\s*$", v.value or "")
+                bound = False
+                if mref:
+                    key = mref.group(1)
+                    if key in ctx:
+                        ctx.put(v.name, ctx[key])
+                        bound = True
+                    elif (ctx.base or {}).get(key) is not None:
+                        ctx.put(v.name, ctx.base[key])
+                        bound = True
+                if bound:
+                    continue
                 try:
                     ctx.put(v.name, rt.eval_expr(v.value, ctx))
                 except Exception as e:
