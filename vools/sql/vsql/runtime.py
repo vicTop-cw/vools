@@ -153,7 +153,12 @@ def strip_sql_noise(sql):
 
 
 def deps_of(sql):
-    """返回 SQL 的依赖表（db.table），去伪前缀、去别名列引用、去 insert 目标表，保序去重。"""
+    """返回 SQL 的依赖表（db.table），去伪前缀、去别名列引用、去 insert 目标表，保序去重。
+
+    **口径 = 全局 `db.table` 扫描**（对齐 Clip `common/vsql.py`，a2_1 Clip-parity 锁定）。
+    与 vsql-mbt `analyze/deps.mbt`（**只取 FROM/JOIN 目标**）**不同**——二者是既有分歧，
+    见 `docs/PLAN_vsql_align_mbt_v2_20261202.md §9-D9`；本仓不擅自改（会破 Clip parity）。
+    """
     text = strip_sql_noise(sql or "").replace("`", "")
     aliases = set()
     for m in _FROM_JOIN.finditer(text):
