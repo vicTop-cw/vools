@@ -38,6 +38,12 @@ from .lint import (
     LintFinding, LintReport, lint, lint_with_severity, render_lint_text,
     SEVERITY_LEVELS,
 )
+from .project import (
+    ProjectError, DagNode, DagWarn, DagGraph,
+    build_dag, lift_dag, render_dag_text, dag_to_dict,
+    scan_project, build_project, parse_project_yaml, read_project_yaml,
+    node_key,
+)
 # 并行执行器：psycopg2 可选导入（本模块 import 不依赖 psycopg2，见 parallel.py）
 from .parallel import (
     TASKS, DDL_TABLE, DDL_INDEX, DDL_INDEX_NAME, RETRY_HINTS, log_msg,
@@ -71,6 +77,11 @@ __all__ = [
     # 静态 lint（对齐 vsql-mbt analyze/lint 的 W7 规则集 + severity）
     "LintFinding", "LintReport", "lint", "lint_with_severity",
     "render_lint_text", "SEVERITY_LEVELS",
+    # 工程级段序 DAG（对齐 vsql-mbt emit/dag）
+    "ProjectError", "DagNode", "DagWarn", "DagGraph",
+    "build_dag", "lift_dag", "render_dag_text", "dag_to_dict",
+    "scan_project", "build_project", "parse_project_yaml", "read_project_yaml",
+    "node_key",
     # @loop 并行执行器（PG 任务表 + 多 engine 抢任务）
     # G6：补导出常量/工具与 parallel_main 别名，供 Clip 消费方从包层 import
     "TASKS", "DDL_TABLE", "DDL_INDEX", "DDL_INDEX_NAME", "RETRY_HINTS",
