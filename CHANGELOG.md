@@ -15,6 +15,29 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased] - vools 工具链升级（兼容破坏迁移说明）
 
+### vsql 对 SYNTAX 真源对齐封版（2026-12-03，namespace `vsql-syntax-20261203`，12 叶）
+
+- **语法唯一真源**：`E:/IDEProjects/AI/vsql-mbt/SYNTAX/vsql_syntax.md`（12-03 定稿）；
+  本仓文档语法判定一律引 §1–§8 条款号，逐字复制定义行实测为 0。
+- **P1 语法面补齐**：`@include` 片段内联 / `@dep` 顶层声明 / `@save` 裸路径与堆叠（§4.6/§4.7，裁决 C）；
+  `--@endloop` 弹栈 / `@run` 方言归一 / `@dialect` 码 / 配置发现顺序。
+- **P2 双上下文渲染**：未绑定 `${X}` 按 §3 原样透传 + `W_VAR_UNBOUND`；`run_date` 引用绑定；
+  Clip 生产 MissingVar 偏差登记 handoff（裁决 A，不代改）。
+- **P3 检查码**：SYNTAX §6 的 24 码（12 error + 12 warning）finding 齐；`lint:` severity 经
+  `DagGraph` 生产调用链生效。
+- **P4 plan 契约换轨**（裁决 B）：产出侧完全重写为 §7 扁平契约
+  （`version`/`template`/`vars`/`loops`/`checks`/`statements`/`saves`/`segments`），`version` 恒 1；
+  读取侧双轨兼容旧 v1（含 `pg`/`run_file` 旧键归一）；`Job.template` 别名 `source` 供 `run_key` 同源；
+  DAG 补 loop 组边（`group`，加性）+ 双轨语义键 `{名}/{名}__N`。
+- **P5 门禁与文档**：golden 可解析率 ratchet 65/80 → 72/81、allowlist 16 → 9；project DAG
+  301/305/307/315 逐字节对拍；`docs/sql/vsql_grammar_v2.md` / `plan_schema.md` 同步；偏差登记 A/B/C/D。
+- **测试**：`vools/tests/sql` 263 旧例 + 95 新增 = **358 passed 0 failed**；
+  Python 3.13 与 3.6 双解释器全绿；py3.6 AST 无 f-string/walrus；旧 golden 零回归。
+- **报告**：`fist-mbt/reports/2026-12-03-vsql-syntax-truth-report.md`（七段式）、
+  `2026-12-03-vsql-syntax-baseline.md`、`2026-12-03-vsql-syntax-deviations.md`。
+- 本仓独有能力（四方言/ordinals/parallel/or-create/WITH 直通/saveAsTable/表返回）不回退；
+  Runtime 不 import pyspark；冻结资产未碰。
+
 ### Oracle 方言子模块 + 专项测试 + 真库校验转 PASS（2026-11-27）
 
 - **新增 `vools/sql/oracle/` 方言子模块**：`OracleDialect` 实现 `Dialect` 抽象全部方法
