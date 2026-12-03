@@ -123,6 +123,16 @@
 
 ### P4 工程级与一致性门禁
 
+> **状态：部分完成（2026-12-03）**。已交付 **S16**（`vools/sql/vsql/project.py`：`build_dag` / `lift_dag`
+> / `render_dag_text` / `dag_to_dict` / `scan_project` / `build_project` / `parse_project_yaml`，对齐
+> `emit/dag.mbt`：三源边→传递冗余消除（直接前驱）→`E_AFTER_UNKNOWN`/`E_AFTER_SEG`/`E_CYCLE`）与
+> **S17 的 project 切片**（`test_vsql_project_dag.py` 对 vsql-mbt `tests/golden/project/**` 逐字节对拍
+> **301/305/307/315** + 309 错误三连）。
+> 实测：新增用例 **22/22**；包内树 **220 例 / 2 失败**（仍为 §9-D1 基线既有 Clip 侧 parity，失败集合零新增）；
+> 根树 **203 例 / 0 失败**。
+> **未完成**：S17 其余对拍面（`emit_sql` 逐字节 / `plan.json` 归一化 / 100–327 全量单文件语料）与 **S18**（打包 /
+> `docs/sql/vsql_grammar_v2.md`）。另发现新分歧 **§9-D5**（mbt 的 range-loop `--@loop <名> in A..B` 本仓不支持）。
+
 - **S16** `project.py::build_project(root, dialect) -> Plan`：扫 `project.yaml` + `**/*.vsql`；段序边 + loop 组边 + `--@after` 显式边 → **传递冗余消除（直接前驱）**；`E_AFTER_*` / `E_CYCLE` 校验。
 - **S17** **共享 golden 门禁** `tests/sql/test_vsql_conformance.py`：
   - 语料：`vsql-mbt/tests/golden/**`（100–327）＋ `tests/golden/project/**`（301–336）；
@@ -178,6 +188,7 @@
 | D2 | 测试树有**两套** | 根 `tests/sql`（203 例，旧树）与包内 `vools/tests/sql`（148→166 例，11-30 批次起的同族） | 本次 v2 语法用例落**包内树**（`test_vsql_v2_grammar.py`）；两棵树需一次合并/口径统一（登记为后续清理项）。 |
 | D3 | **未知注解**的处置 | vsql-mbt：未知 `--@x` 一律 **Raw 透传**（不报错）；本仓：未知注解**严格报错**（防呆）。S8 按规格只给 `--@etl` 开透传特例 | 保持本仓严格（避免 `--@chekc` 类笔误被静默吞掉）；`--@etl` 特例已实现。**待人工拍板**：是否全量放开透传以与 mbt 严格对齐。 |
 | D4 | `{{...}}` 内嵌 `${X}` 的混合嵌套 | `{{a${dt}}}`：mbt 渲染为 `{{a2026-11-28}}`（块被 `$` 切分 → 花括号保持字面 + 变量照常替换）；本仓给 `{{a{dt}}}`（`vicText.formatEx` 的 `(?!})` 前瞻使紧跟 `}}` 的 `{dt}` 不替换） | 纯逃逸格（`$$`/`$${X}`/`{{X}}`/未配对）**已逐格对齐**；仅「`{{}}` 内含 `${X}`」这一混合格残留偏差，属 `formatEx`（外部 `vicText`）语义所致，非 `_mask_escapes` 问题。测试以 `xfail` 锁定预期，待后续评估（改 `formatEx` 影响面大）——**待人工拍板**。 |
+| D5 | **range-loop 语法** `--@loop <名> in A..B` | vsql-mbt 支持（golden 303/306/308/317 在用）；本仓 `@loop` 仅 `--@loop NAME(VAR[, 'sep']) [parallel_work_id=...]`，遇 range 形式抛 `ParseError` | S16 的 build_dag 本身与语法无关（已对 301/305/307/315 逐字节对拍通过），但 303/306/308 三个 loop 目标金样因语法缺位**无法纳入对拍**。是否补 range-loop 语法以吃全 project 语料——**待人工拍板**。 |
 
 ## 8. 附：本计划立即可执行的第一刀
 
