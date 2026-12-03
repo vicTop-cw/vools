@@ -22,7 +22,7 @@ item 2），字典序排序（plan_hash 决定性）。被消除的显式 `after
 import os
 
 from .errors import VsqlError
-from .parser import Segment, compile_file
+from .parser import Segment, compile_file, normalize_dialect
 
 __all__ = [
     "ProjectError", "DagNode", "DagWarn", "DagGraph",
@@ -403,7 +403,7 @@ def parse_project_yaml(content):
             elif in_dialects:
                 spaces = len(line) - len(line.lstrip(" "))
                 if spaces <= 2 and ":" in t:
-                    name = t.partition(":")[0].strip()
+                    name = normalize_dialect(t.partition(":")[0].strip())
                     if name and name not in dialects:
                         dialects.append(name)
             continue
@@ -422,7 +422,7 @@ def parse_project_yaml(content):
         if key == "dialect":
             if not value:
                 raise ProjectError("E_RUN_CONFIG", "dialect key has an empty value")
-            dialect = value
+            dialect = normalize_dialect(value)
     return {
         "dialect": dialect or "sqlite",
         "dialects": dialects,
@@ -430,13 +430,21 @@ def parse_project_yaml(content):
     }
 
 
-def read_project_yaml(root):
-    """读 `<root>/project.yaml`（缺省 → 默认配置，sqlite）。"""
-    path = os.path.join(root, "project.yaml")
-    if not os.path.isfile(path):
-        return parse_project_yaml("")
-    with open(path, "r", encoding="utf-8") as f:
-        return parse_project_yaml(f.read())
+def read_project_yaml(root, config_path=None):
+    """SYNTAX §1 方言发现顺序：`--config` > `<root>/project.yaml` > `~/.vsql/config.yaml`。
+
+    首个存在的文件生效；三者皆无 → 默认配置（sqlite）。
+    """
+    candidates = []
+    if config_path:
+        candidates.append(config_path)
+    candidates.append(os.path.join(root, "project.yaml"))
+    candidates.append(os.path.join(os.path.expanduser("~"), ".vsql", "config.yaml"))
+    for path in candidates:
+        if os.path.isfile(path):
+            with open(path, "r", encoding="utf-8") as f:
+                return parse_project_yaml(f.read())
+    return parse_project_yaml("")
 
 
 def scan_project(root):
@@ -453,13 +461,13 @@ def scan_project(root):
     return out
 
 
-def build_project(root, dialect=None):
-    """工程级构建：扫 `project.yaml` + `**/*.vsql` → 段序 DAG。
+def build_project(root, dialect=None, config_path=None):
+    """工程级构建：扫配置与 `**/*.vsql` → 段序 DAG。
 
-    `dialect` 未给时用 `project.yaml` 的 `dialect`（缺省 sqlite）。返回
-    `DagGraph`（含已解析配置）。跨文件 plan 合并为后续切片。
+    `dialect` 未给时用配置发现顺序（§1）解析出的 `dialect`（缺省 sqlite）。
+    返回 `DagGraph`（含已解析配置）。跨文件 plan 合并为后续切片。
     """
-    cfg = read_project_yaml(root)
+    cfg = read_project_yaml(root, config_path)
     graph = build_dag(scan_project(root))
     graph.dialect = dialect if dialect is not None else cfg["dialect"]
     graph.dialects = cfg["dialects"]

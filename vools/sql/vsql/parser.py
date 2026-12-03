@@ -255,6 +255,12 @@ _DIALECT_ALIAS = {"sparksql": "spark", "postgres": "pg", "postgresql": "pg"}
 _DIALECTS = ("spark", "pg", "sqlite", "mysql", "oracle")
 
 
+def normalize_dialect(name):
+    """SYNTAX §1 方言注册表名字归一：sparksql→spark、postgres|postgresql→pg。"""
+    n = (name or "").strip().lower()
+    return _DIALECT_ALIAS.get(n, n)
+
+
 def _parse_transform_spec(spec, ln, path):
     """`--@transform`（v2，对齐 vsql-mbt / PLAN_SYNC_SINK_TRANSFORM_DIALECT）。
 
@@ -351,14 +357,16 @@ def _parse_sink_spec(spec, ln, path):
 
 def _parse_dialect_spec(name, ln, path):
     """`--@dialect`（v2）：归一别名并校验合法集；不做可用性判断。"""
-    n = name.strip().lower()
-    if not n or not re.match(r"^[A-Za-z_]\w*$", n):
+    raw = name.strip().lower()
+    if not raw or not re.match(r"^[A-Za-z_]\w*$", raw):
         raise ParseError(
             "%s:%d  [E_DIALECT_SYNTAX] --@dialect 需要单个标识符：%s" % (path, ln, name))
-    n = _DIALECT_ALIAS.get(n, n)
+    n = normalize_dialect(raw)
     if n not in _DIALECTS:
+        # SYNTAX §4.12：静态层名字合法性违反报 E_DIALECT_SYNTAX；
+        # "未配置 runtime" 属运行期 E_DIALECT_RUNTIME、软警告属 W_DIALECT_UNKNOWN。
         raise ParseError(
-            "%s:%d  [E_DIALECT_UNKNOWN] 未知方言：%s（合法：%s）"
+            "%s:%d  [E_DIALECT_SYNTAX] 未知方言：%s（静态可用：%s）"
             % (path, ln, name, "|".join(_DIALECTS)))
     return n
 
@@ -512,6 +520,26 @@ def compile_text(text, path="<text>"):
             raise Unsupported(
                 "%s:%d  @block 体内不支持注解 @%s（块体应为纯 SQL）"
                 % (path, ln, name))
+
+        # SYNTAX §1：`--@endloop` 是 loop 收尾的兼容形态——真正触发弹栈，
+        # 与 `--}` 对同一 loop 等效；无匹配 loop（或栈顶不是 loop）报 E_LOOP_UNCLOSED。
+        if name == "endloop":
+            if not stack or stack[-1][1] != "loop":
+                # 悬挂形态：解析不失败（语料仍可解析），保留原文由 lint 报
+                # E_LOOP_UNCLOSED（SYNTAX §6）；与真配对弹栈路径明确区分。
+                if not buf:
+                    buf_line = ln
+                buf.append(raw)
+                i += 1
+                continue
+            if not has_sql(buf) and (
+                    pending["check"] or pending["name"] or pending["saves"]
+                    or pending["includes"]):
+                err("修饰符没有作用到任何 SQL 段（endloop 前缺少 SQL）", ln)
+            flush()
+            stack.pop()
+            i += 1
+            continue
 
         # SYNTAX §4.13：顶层 --@dep 声明——与 --@after 同族但不建 DAG 边。
         # 只做结构化并进入闸门清单（Job.deps / DagGraph.dep_gates），
@@ -714,7 +742,7 @@ def compile_text(text, path="<text>"):
         if name == "dialect":
             d = _parse_dialect_spec(rest, ln, path)
             if pending["dialect"] is not None:
-                err("[E_DIALECT_DUP] 段内 --@dialect 重复（后写覆盖视为错误）", ln)
+                err("[E_DIALECT_SYNTAX] 段内 --@dialect 重复（后写覆盖视为错误）", ln)
             pending["dialect"] = d
             i += 1
             continue
@@ -820,14 +848,18 @@ def _parse_var_line(s, ln, path):
             # v2 家族：@run_sqlite / @run_pg / @run_mysql / @run_oracle / @run_spark
             mtok = re.match(r"^_([A-Za-z_]\w*)", after_run)
             suf = mtok.group(1).lower() if mtok else ""
-            if suf not in ("sqlite", "pg", "mysql", "oracle", "spark"):
+            # SYNTAX §1：归一后再校验硬白名单（sparksql→spark、
+            # postgres|postgresql→pg），与 --@dialect 共用同一注册表。
+            raw_suf = suf
+            suf = normalize_dialect(suf)
+            if suf not in _DIALECTS:
                 raise ParseError(
                     "%s:%d  [E_RUN_DIALECT] @run_ 后缀不是已知方言"
-                    "（sqlite|pg|mysql|oracle|spark）：_%s" % (path, ln, suf))
+                    "（sqlite|pg|mysql|oracle|spark）：_%s" % (path, ln, raw_suf))
             run_dialect = suf
             pg = (suf == "pg")
             is_run = True
-            raw = after_run[len(suf) + 1:].strip()
+            raw = after_run[len(raw_suf) + 1:].strip()
         else:
             # 裸 @run：走配置 dialects 默认方言（本仓无配置，执行期由调用方决定）
             is_run = True
@@ -1370,6 +1402,9 @@ class Job(object):
         if disp:
             tag = "[%s] %s" % (", ".join(["%s=%s" % (k, v)
                                           for k, v in disp.items()]), tag)
+        # SYNTAX §4.12：段声明的方言必须有已配置 runtime（fail-closed）。
+        rt.require_dialect(getattr(seg, "dialect", None),
+                           getattr(self, "dialects", None))
         sql, c = self._do_render(rt, ctx, seg, vals)
         opts = seg.check_opts or {}
 

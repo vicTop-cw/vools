@@ -225,3 +225,53 @@ def test_or_create_existing_table_still_writes():
         "insert overwrite or create table db.t partition(ds) show partitions db.src")
     assert out["table"] == "db.t"
     assert ("insertInto", "db.t") in calls
+
+
+# ------------------------------- P1 @run 方言归一与发现顺序（SYNTAX §1/§4.1）
+
+class TestRunDialectAliases(object):
+
+    def _by_name(self, text):
+        return dict((v.name, v) for v in vsql.compile_text(text, "a.vsql").var_defs)
+
+    def test_alias_suffixes_normalised(self):
+        by = self._by_name("--@var {\n"
+                           "--@run_sparksql A <- 'select 1'\n"
+                           "--@run_postgres B <- 'select 1'\n"
+                           "--@run_postgresql C <- 'select 1'\n"
+                           "--}\nselect 1;\n")
+        assert by["A"].dialect == "spark"
+        assert by["B"].dialect == "pg"
+        assert by["C"].dialect == "pg"
+
+    def test_five_canonical_suffixes_still_work(self):
+        by = self._by_name("--@var {\n"
+                           "--@run_sqlite A <- 'select 1'\n"
+                           "--@run_pg B <- 'select 1'\n"
+                           "--@run_mysql C <- 'select 1'\n"
+                           "--@run_oracle D <- 'select 1'\n"
+                           "--@run_spark E <- 'select 1'\n"
+                           "--}\nselect 1;\n")
+        assert [by[k].dialect for k in "ABCDE"] == [
+            "sqlite", "pg", "mysql", "oracle", "spark"]
+
+    def test_unknown_suffix_reports_e_run_dialect(self):
+        with pytest.raises(Exception) as ei:
+            self._by_name("--@var {\n--@run_sqlserver X <- 'q'\n--}\nselect 1;\n")
+        assert "E_RUN_DIALECT" in str(ei.value)
+
+    def test_config_discovery_order(self):
+        import os
+        import tempfile
+        from vools.sql.vsql.project import read_project_yaml
+        d = tempfile.mkdtemp(prefix="vsql_cfg_")
+        with open(os.path.join(d, "project.yaml"), "w", encoding="utf-8") as f:
+            f.write("dialect: sqlite\n")
+        custom = os.path.join(d, "custom.yaml")
+        with open(custom, "w", encoding="utf-8") as f:
+            f.write("dialect: postgres\n")
+        assert read_project_yaml(d)["dialect"] == "sqlite"
+        # --config 优先于 project.yaml；别名归一 postgres → pg
+        assert read_project_yaml(d, custom)["dialect"] == "pg"
+        # --config 指向不存在文件时回落到 project.yaml
+        assert read_project_yaml(d, os.path.join(d, "nope.yaml"))["dialect"] == "sqlite"

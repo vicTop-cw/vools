@@ -373,3 +373,19 @@ class TestLoopParamFailClosed(object):
     def test_bare_brace_loop_ok(self):
         job = _job("--@loop l(X) {\nselect 1;\n--}\n")
         assert job.nodes[0].name == "l"
+
+
+# ------------------------------------------- P1 --@endloop 兼容收尾（SYNTAX §1）
+
+class TestEndloopCompat(object):
+
+    def test_endloop_closes_loop_equivalently(self):
+        canonical = _job("--@loop L(D) {\nselect '${D}';\n--}\n")
+        compat = _job("--@loop L(D) {\nselect '${D}';\n--@endloop\n")
+        assert len(canonical.nodes) == 1 and len(compat.nodes) == 1
+        assert compat.nodes[0].body[0].text == canonical.nodes[0].body[0].text
+
+    def test_dangling_endloop_reports_lint_code(self):
+        from vools.sql.vsql.lint import lint
+        job = _job("--@endloop\nselect 1;\n")   # 解析仍成功
+        assert any(f.code == "E_LOOP_UNCLOSED" for f in lint(job).findings)

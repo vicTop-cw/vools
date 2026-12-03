@@ -14,7 +14,7 @@ from vools.sql.vsql import (
     Runtime, compile_text, deps_of, lint, lint_with_severity,
     render_lint_text, writes_of,
 )
-from vools.sql.vsql.errors import ParseError
+from vools.sql.vsql.errors import ParseError, VsqlError
 from vools.sql.vsql.parser import Job, Segment
 
 
@@ -290,3 +290,37 @@ class TestS15Escape(object):
         # `{{$$X}}`：$$ 转义 + 花括号共存时不得残留内部占位符（\x00…\x00）
         rt = self._rt()
         assert "\x00" not in rt.render("{{$$X}}", {})
+
+
+# ------------------------------- P1 @dialect 错误码/警告对齐（SYNTAX §4.12/§6）
+
+class TestDialectCodes(object):
+
+    def test_w_dialect_unknown_is_non_blocking(self):
+        job = _job("--@dialect pg\nselect 1;\n")
+        report = lint(job, available_dialects=["sqlite"])
+        assert "W_DIALECT_UNKNOWN" in [f.code for f in report.findings]
+        assert report.ok is True                      # warning 不阻断
+
+    def test_static_syntax_code_preserved(self):
+        with pytest.raises(ParseError) as ei:
+            _job("--@dialect ???\nselect 1;\n")
+        assert "E_DIALECT_SYNTAX" in str(ei.value)
+        with pytest.raises(ParseError) as ei:
+            _job("--@dialect spark\n--@dialect pg\nselect 1;\n")
+        assert "E_DIALECT_SYNTAX" in str(ei.value)
+
+    def test_runtime_unconfigured_is_fail_closed(self):
+        rt = Runtime(run_date="20261113", log=lambda m: None)  # 无 pg runtime
+        job = _job("--@dialect pg\nselect 1;\n")
+        with pytest.raises(VsqlError) as ei:
+            job.run(rt, dry_run=True)
+        msg = str(ei.value)
+        assert "E_DIALECT_RUNTIME" in msg
+        assert "sqlite" in msg                        # 列出可用方言
+
+    def test_configured_dialect_runs(self):
+        rt = Runtime(run_date="20261113", log=lambda m: None,
+                     extra_ns={"dialects": ["pg"]})
+        job = _job("--@dialect pg\nselect 1;\n")
+        assert job.run(rt, dry_run=True)["dry_run"] == 1

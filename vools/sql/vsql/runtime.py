@@ -961,6 +961,28 @@ class Runtime(object):
         with open(p, "r", encoding="utf-8") as f:
             return f.read()
 
+    def configured_dialects(self):
+        """SYNTAX §4.12：已配置 runtime 的方言集（sqlite 恒在，其余按注入能力）。"""
+        out = ["sqlite"]
+        if self._vpg is not None:
+            out.append("pg")
+        if self._vdf is not None or self._spark is not None:
+            out.append("spark")
+        for d in (self._extra_ns.get("dialects") or []):
+            if d not in out:
+                out.append(d)
+        return out
+
+    def require_dialect(self, name, available=None):
+        """段 --@dialect 的 runtime 未配置则 fail-closed，列出可用方言。"""
+        if not name:
+            return
+        avail = list(available) if available is not None else self.configured_dialects()
+        if name not in avail:
+            raise VsqlError(
+                "[E_DIALECT_RUNTIME] 方言 %s 未配置 runtime（可用方言：%s）"
+                % (name, "|".join(avail) or "无"))
+
     # ---------- 检查站 ----------
 
     def prod_date(self):

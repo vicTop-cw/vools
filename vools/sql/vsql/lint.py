@@ -21,7 +21,7 @@ lint 的可接受局限。
 """
 import re
 
-from .parser import Segment, LoopNode
+from .parser import Segment, LoopNode, _DIALECTS
 from .runtime import deps_of, writes_of
 
 __all__ = [
@@ -207,6 +207,36 @@ def _rule_check_legacy(segs, out):
                 "use `@depgate`/`@resgate`/`@check tb=..`"))
 
 
+def _rule_endloop_unclosed(segs, out):
+    """E_LOOP_UNCLOSED：悬挂 `--@endloop`（解析期未配对、被透传进段正文）。
+
+    与 `--@loop {` 正常配对的 endloop 在解析期已弹栈、不在段正文中，
+    故本规则不会误报。SYNTAX §1 / §6。
+    """
+    for s in segs:
+        for off, line in enumerate((s.text or "").split("\n")):
+            if "--@endloop" in line:
+                out.append(LintFinding(
+                    "E_LOOP_UNCLOSED", "error", s.line + off,
+                    "dangling --@endloop without matching @loop"))
+
+
+def _rule_dialect_unknown(segs, out, available=None):
+    """W_DIALECT_UNKNOWN（SYNTAX §4.12/§6）：段声明方言不在可用集——软警告。
+
+    `available` 由调用方传入已配置 runtime 集合；缺省为静态注册表，
+    因此既有语料不会新增 finding（零回归）。
+    """
+    avail = set(available or _DIALECTS)
+    for s in segs:
+        d = getattr(s, "dialect", None)
+        if d and d not in avail:
+            out.append(LintFinding(
+                "W_DIALECT_UNKNOWN", "warning", s.line,
+                "dialect not in available set: %s (available: %s)"
+                % (d, "|".join(sorted(avail)))))
+
+
 def _rule_unknown_annotation(segs, out):
     """W_UNKNOWN_ANNOTATION：未知 `--@x`（解析层已原样透传，见 parser）。
 
@@ -232,7 +262,7 @@ def _rule_unknown_annotation(segs, out):
 
 # ---------------------------------------------------------------- 入口
 
-def lint(job):
+def lint(job, available_dialects=None):
     """对 Job 跑全部静态规则，返回 `LintReport`（不执行、不渲染）。"""
     segs, loops = _collect(job)
     out = []
@@ -244,16 +274,18 @@ def lint(job):
     _rule_uncovered_dep(segs, out)
     _rule_check_legacy(segs, out)
     _rule_unknown_annotation(segs, out)
+    _rule_endloop_unclosed(segs, out)
+    _rule_dialect_unknown(segs, out, available_dialects)
     return LintReport(out)
 
 
-def lint_with_severity(job, severity):
+def lint_with_severity(job, severity, available_dialects=None):
     """带 severity 覆盖的 lint：命中的 code 换成配置的级别，并重算计数。
 
     `severity` 为 `{code: "error"|"warning"}` 或 `[(code, level), ...]`。
     对齐 vsql-mbt `analyze/lint.mbt::lint_with_severity`。
     """
-    report = lint(job)
+    report = lint(job, available_dialects)
     if not severity:
         return report
     over = dict(severity.items() if isinstance(severity, dict) else severity)
