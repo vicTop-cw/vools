@@ -37,7 +37,8 @@ from .errors import VsqlError
 
 __all__ = [
     "Runtime", "default_runtime", "CTX",
-    "strip_sql_noise", "deps_of", "split_statements", "split_cte_select",
+    "strip_sql_noise", "deps_of", "writes_of", "split_statements",
+    "split_cte_select",
     "guard_readonly",
     "RunRejected", "RunShapeError", "AssertShapeError", "AssertFailed",
 ]
@@ -179,12 +180,41 @@ def deps_of(sql):
     return seen
 
 
+def writes_of(sql):
+    """返回 SQL 的写入目标表（insert into/overwrite、create table），保序去重。
+
+    与 deps_of 互补：deps_of 把写入目标从依赖里剔除，本函数专门取出它们，
+    供静态 lint（E_ORDER_CONFLICT / W_UNCOVERED_DEP / E_SAVE_NO_WRITE）判定
+    本地是否产出某张表。
+    """
+    text = strip_sql_noise(sql or "")
+    hits = []
+    for m in _INSERT_TGT.finditer(text):
+        hits.append((m.start(), m.group(1)))
+    for m in _CREATE_TGT.finditer(text):
+        hits.append((m.start(), m.group(1)))
+    hits.sort(key=lambda x: x[0])
+    seen = []
+    mark = set()
+    for _pos, t in hits:
+        low = t.lower()
+        if low not in mark:
+            mark.add(low)
+            seen.append(t)
+    return seen
+
+
 def _mask_escapes(text):
-    """把 $$X / $${X} / $$ 和 {{ / }} 掩成占位符，返回 (masked, store)；格式化后原样还原。
+    """把 $$X / $${X} / $$ 和 `{{...}}` 掩成占位符，返回 (masked, store)；格式化后原样还原。
 
     - `$${X}` -> 字面量 `${X}`；`$$X` -> 字面量 `$X`；`$$` -> 一个字面 `$`
-    - `{{` -> 字面 `{`；`}}` -> 字面 `}`
+    - `{{X}}` -> 字面 `{X}`（**成对**才转义；无配对 `{{` / 孤立 `}}` 保持字面量）
     这样最终 SQL 里只剩两种花括号：被替换掉的变量，和显式写 {{ }} 保留的字面量。
+
+    成对语义对齐 vsql-mbt `core/render.mbt::write_brace_escaped`：该函数按 `$`
+    切块，只在**不含 `$` 的块**里做 `{{...}}` 反转义，所以 `{{` 与其后的 `}}`
+    之间出现 `$` 时保持字面量（如 `{{$X}}` 原样）。这里等价地用 `[^$]` 约束
+    内容（花括号本身不含 `$`，故「内容无 `$`」⟺「同块」）。
     """
     store = {}
 
@@ -196,8 +226,15 @@ def _mask_escapes(text):
     # $$ 后跟 ${X} / $X 时整体视为字面量；单独 $$ 视为一个字面 $
     masked = re.sub(r"\$\$(\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)", mask, text)
     masked = masked.replace("$$", "\x00DOLLAR\x00")
-    # {{ }} 保留字面花括号（与 str.format 一致），必须在 $ 处理之后
-    masked = masked.replace("{{", "\x00LBR\x00").replace("}}", "\x00RBR\x00")
+
+    # {{X}} -> 字面 {X}（成对且内容无 $；必须在 $ 处理之后，避免 $$ 掩码里的
+    # 花括号被误吞）。无配对 {{ 或缺 }} 时保持字面量。
+    def mask_brace(m):
+        key = "\x00B%d\x00" % len(store)
+        store[key] = "{" + m.group(1) + "}"
+        return key
+
+    masked = re.sub(r"\{\{([^$]*?)\}\}", mask_brace, masked)
     return masked, store
 
 
@@ -882,7 +919,6 @@ class Runtime(object):
         t = re.sub(r"\$([A-Za-z_]\w*)", r"{\1}", t)
         out = self.formatter(t, ctx)
         out = out.replace("\x00DOLLAR\x00", "$")
-        out = out.replace("\x00LBR\x00", "{").replace("\x00RBR\x00", "}")
         for k, v in store.items():
             out = out.replace(k, v)
         return out

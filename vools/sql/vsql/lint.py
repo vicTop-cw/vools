@@ -1,0 +1,245 @@
+# -*- coding: utf-8 -*-
+"""vools.sql.vsql.lint — 静态 lint（对齐 vsql-mbt `analyze/lint.mbt` 的 W7 规则集）。
+
+纯分析：不连库、不执行、不渲染（对段原文做静态判定）。每条 finding 带 1-based
+行号与人类可读原因。本仓是执行器，lint 为**建议性**：`LintReport.ok` 仅看是否有
+error 级 finding；W 级只提示、不阻断。
+
+规则码（对齐 mbt PLAN_DAG_MODES §5 / §15.4.2）：
+  - E_ORDER_CONFLICT  同文件段 k 读表 T、段 k+1 写表 T（数据倒挂；正向自读合法）
+  - W_UNCOVERED_DEP   文件内无 `--@after` 时，本地不产出的读表视为未覆盖
+  - E_SQL_DUP         重复的 `@sql` 名字
+  - E_LOOP_LIMIT      字面量循环实例数 > 5000（动态上限）
+  - E_PARALLEL_VAR    `parallel_work_id` 引用未定义变量
+  - E_SAVE_NO_WRITE   `--@save` 前置到无写表语句的 `@block`
+  - W_CHECK_LEGACY    v0 legacy `@check <target> <op> <expected>`（弃用）
+
+与 mbt 的差异（本仓口径）：mbt 用**渲染后** SQL 归属读写表；本仓 lint 不渲染，
+直接用段原文（`Segment.text`），故变量拼进表名的极端情形可能漏判——属建议性
+lint 的可接受局限。
+"""
+from .parser import Segment, LoopNode
+from .runtime import deps_of, writes_of
+
+__all__ = [
+    "LintFinding", "LintReport", "lint", "lint_with_severity",
+    "render_lint_text", "SEVERITY_LEVELS",
+]
+
+# severity 合法取值（对齐 mbt lint_with_severity 的 "error" / "warning"）。
+SEVERITY_LEVELS = ("error", "warning")
+
+# 字面量循环展开上限（对齐 mbt E_LOOP_LIMIT：>5000 报错）。
+_LOOP_DYNAMIC_CAP = 5000
+
+
+class LintFinding(object):
+    """一条 lint 结果。"""
+
+    __slots__ = ("code", "level", "line", "message")
+
+    def __init__(self, code, level, line, message):
+        self.code = code
+        self.level = level          # "error" | "warning"
+        self.line = line
+        self.message = message
+
+    def as_tuple(self):
+        return (self.code, self.level, self.line, self.message)
+
+    def __repr__(self):
+        return "LintFinding(%r, %r, %r, %r)" % self.as_tuple()
+
+
+class LintReport(object):
+    """一次 lint 的完整结果。"""
+
+    def __init__(self, findings):
+        self.findings = list(findings)
+        self.errors = sum(1 for f in self.findings if f.level == "error")
+        self.warnings = len(self.findings) - self.errors
+
+    @property
+    def ok(self):
+        """无 error 级 finding 即通过（W 级不阻断）。"""
+        return self.errors == 0
+
+    def codes(self):
+        return [f.code for f in self.findings]
+
+    def error_codes(self):
+        return [f.code for f in self.findings if f.level == "error"]
+
+    def __repr__(self):
+        return "LintReport(errors=%d, warnings=%d, findings=%d)" % (
+            self.errors, self.warnings, len(self.findings))
+
+
+# ---------------------------------------------------------------- 遍历
+
+def _walk(nodes):
+    """按声明顺序遍历所有节点（含 loop 体，不展开 loop）。"""
+    for n in nodes:
+        yield n
+        body = getattr(n, "body", None)
+        if body:
+            for m in _walk(body):
+                yield m
+
+
+def _collect(job):
+    segs, loops = [], []
+    for n in _walk(job.nodes):
+        if isinstance(n, Segment):
+            segs.append(n)
+        elif isinstance(n, LoopNode):
+            loops.append(n)
+    return segs, loops
+
+
+# ---------------------------------------------------------------- 规则
+
+def _rule_sql_dup(segs, out):
+    """E_SQL_DUP：重复的 `@sql` 名字（block 名不参与，对齐 mbt 只查 kind=sql）。"""
+    seen = set()
+    for s in segs:
+        if s.name and not s.is_block:
+            if s.name in seen:
+                out.append(LintFinding(
+                    "E_SQL_DUP", "error", s.line,
+                    "duplicate @sql name: " + s.name))
+            else:
+                seen.add(s.name)
+
+
+def _rule_loop_limit(job, loops, out):
+    """E_LOOP_LIMIT：字面量循环（变量为 str 字面量）展开数 > 5000。"""
+    varmap = dict((v.name, v) for v in job.var_defs)
+    for lp in loops:
+        vd = varmap.get(lp.var)
+        if vd is None or vd.kind != "str":
+            continue                    # 非字面量：运行期才知实例数，不静态判
+        parts = [p.strip() for p in str(vd.value).split(lp.sep)]
+        n = len([p for p in parts if p])
+        if n > _LOOP_DYNAMIC_CAP:
+            out.append(LintFinding(
+                "E_LOOP_LIMIT", "error", lp.line,
+                "loop instances exceed the %d dynamic cap: %s (%d)"
+                % (_LOOP_DYNAMIC_CAP, lp.var, n)))
+
+
+def _rule_parallel_var(job, loops, out):
+    """E_PARALLEL_VAR：`parallel_work_id` 引用 `${X}` 但 X 未定义。"""
+    names = set(v.name for v in job.var_defs)
+    for lp in loops:
+        pw = lp.parallel_work_id
+        if pw and pw.startswith("${") and pw.endswith("}"):
+            ref = pw[2:-1].strip()
+            if ref and ref not in names:
+                out.append(LintFinding(
+                    "E_PARALLEL_VAR", "error", lp.line,
+                    "parallel_work_id references undefined variable: " + ref))
+
+
+def _rule_save_no_write(segs, out):
+    """E_SAVE_NO_WRITE：`--@save` 前置到一个无写表语句的 `@block`。"""
+    for s in segs:
+        if s.is_block and s.save and not writes_of(s.text):
+            out.append(LintFinding(
+                "E_SAVE_NO_WRITE", "error", s.line,
+                "--@save attached to a block with no write statement: "
+                + str(s.save[1])))
+
+
+def _rule_order_conflict(segs, out):
+    """E_ORDER_CONFLICT：段 k 读表 T、段 k+1 写表 T（数据倒挂）。"""
+    reads = [deps_of(s.text) for s in segs]
+    writes = [writes_of(s.text) for s in segs]
+    for k in range(len(segs) - 1):
+        wlow = set(t.lower() for t in writes[k + 1])
+        for t in reads[k]:
+            if t.lower() in wlow:
+                out.append(LintFinding(
+                    "E_ORDER_CONFLICT", "error", segs[k].line,
+                    "table read at segment %d but written at segment %d: %s"
+                    % (k + 1, k + 2, t)))
+
+
+def _rule_uncovered_dep(segs, out):
+    """W_UNCOVERED_DEP：文件内无任何 `--@after` 时，本地不产出的读表视为未覆盖。"""
+    if any(s.afters for s in segs):
+        return                          # 有 after 链则假定覆盖（精确判定属工程级）
+    all_writes = set()
+    for s in segs:
+        for t in writes_of(s.text):
+            all_writes.add(t.lower())
+    reported = set()
+    for s in segs:
+        for t in deps_of(s.text):
+            low = t.lower()
+            if low not in all_writes and low not in reported:
+                reported.add(low)
+                out.append(LintFinding(
+                    "W_UNCOVERED_DEP", "warning", s.line,
+                    "table read but not covered by --@after chain: " + t))
+
+
+def _rule_check_legacy(segs, out):
+    """W_CHECK_LEGACY：v0 legacy `@check <target> <op> <expected>`（弃用）。"""
+    for s in segs:
+        if getattr(s, "check_mode", None) == "legacy":
+            out.append(LintFinding(
+                "W_CHECK_LEGACY", "warning", s.line,
+                "legacy `@check <target> <op> <expected>` is deprecated; "
+                "use `@depgate`/`@resgate`/`@check tb=..`"))
+
+
+# ---------------------------------------------------------------- 入口
+
+def lint(job):
+    """对 Job 跑全部静态规则，返回 `LintReport`（不执行、不渲染）。"""
+    segs, loops = _collect(job)
+    out = []
+    _rule_sql_dup(segs, out)
+    _rule_loop_limit(job, loops, out)
+    _rule_parallel_var(job, loops, out)
+    _rule_save_no_write(segs, out)
+    _rule_order_conflict(segs, out)
+    _rule_uncovered_dep(segs, out)
+    _rule_check_legacy(segs, out)
+    return LintReport(out)
+
+
+def lint_with_severity(job, severity):
+    """带 severity 覆盖的 lint：命中的 code 换成配置的级别，并重算计数。
+
+    `severity` 为 `{code: "error"|"warning"}` 或 `[(code, level), ...]`。
+    对齐 vsql-mbt `analyze/lint.mbt::lint_with_severity`。
+    """
+    report = lint(job)
+    if not severity:
+        return report
+    over = dict(severity.items() if isinstance(severity, dict) else severity)
+    if not over:
+        return report
+    findings = []
+    for f in report.findings:
+        level = over.get(f.code, f.level)
+        if level not in SEVERITY_LEVELS:
+            level = f.level
+        findings.append(LintFinding(f.code, level, f.line, f.message))
+    return LintReport(findings)
+
+
+def render_lint_text(report):
+    """渲染为文本：每行 `E:<line> <CODE> <msg>` / `W:<line> <CODE> <msg>`；空报告为 `ok`。
+
+    对齐 vsql-mbt `analyze/lint.mbt::render_lint_text`。
+    """
+    if not report.findings:
+        return "ok"
+    lines = []
+    for f in report.findings:
+        lines.append("%s:%d %s %s" % (
+            "E" if f.level == "error" else "W", f.line, f.code, f.message))
+    return "\n".join(lines) + "\n"

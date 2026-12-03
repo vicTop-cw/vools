@@ -17,7 +17,7 @@ from .errors import (
 )
 from .runtime import (
     Runtime, default_runtime, CTX,
-    strip_sql_noise, deps_of, split_statements, split_cte_select,
+    strip_sql_noise, deps_of, writes_of, split_statements, split_cte_select,
     guard_readonly,
     RunRejected, RunShapeError, AssertShapeError, AssertFailed,
 )
@@ -33,6 +33,10 @@ from .emitter import (
 from .ordinals import expand_ordinals, split_select_items, strip_alias
 from .plan import (
     SCHEMA_VERSION, PlanError, job_to_plan, plan_to_job, dump_plan, load_plan,
+)
+from .lint import (
+    LintFinding, LintReport, lint, lint_with_severity, render_lint_text,
+    SEVERITY_LEVELS,
 )
 # 并行执行器：psycopg2 可选导入（本模块 import 不依赖 psycopg2，见 parallel.py）
 from .parallel import (
@@ -51,7 +55,8 @@ __all__ = [
     "compile_text", "compile_file", "main",
     # 运行时
     "Runtime", "default_runtime", "CTX",
-    "strip_sql_noise", "deps_of", "split_statements", "split_cte_select",
+    "strip_sql_noise", "deps_of", "writes_of", "split_statements",
+    "split_cte_select",
     "guard_readonly",
     # 发射器（IR -> 方言 SQL；与 Dialect 抽象并存）
     "VsqlSqlEmitter", "SparkEmitter", "PostgresEmitter",
@@ -63,6 +68,9 @@ __all__ = [
     # plan.json schema v1（IR 序列化 / 重装载）
     "SCHEMA_VERSION", "PlanError", "job_to_plan", "plan_to_job",
     "dump_plan", "load_plan",
+    # 静态 lint（对齐 vsql-mbt analyze/lint 的 W7 规则集 + severity）
+    "LintFinding", "LintReport", "lint", "lint_with_severity",
+    "render_lint_text", "SEVERITY_LEVELS",
     # @loop 并行执行器（PG 任务表 + 多 engine 抢任务）
     # G6：补导出常量/工具与 parallel_main 别名，供 Clip 消费方从包层 import
     "TASKS", "DDL_TABLE", "DDL_INDEX", "DDL_INDEX_NAME", "RETRY_HINTS",
