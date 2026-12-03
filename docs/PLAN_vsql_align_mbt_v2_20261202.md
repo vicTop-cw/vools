@@ -189,8 +189,10 @@
 | D2 | 测试树有**两套** | 根 `tests/sql`（203 例，旧树）与包内 `vools/tests/sql`（148→166 例，11-30 批次起的同族） | 本次 v2 语法用例落**包内树**（`test_vsql_v2_grammar.py`）；两棵树需一次合并/口径统一（登记为后续清理项）。 |
 | D3 | **未知注解**的处置 | vsql-mbt：未知 `--@x` 一律 **Raw 透传**（scan.mbt 兜底，golden 110 铁证：`--@note …` 进 statement text 与渲染 SQL）；本仓原为**严格报错**。 | **裁定（2026-12-03）**：**对齐 mbt——透传**。理由：解析失败即无 DAG，直接破坏「同一份 vsql 三方都出 DAG」；改 vools（可改仓）。已实现：`parser` 未知注解分支改为并入段正文（含历史 `--@etl`）；笔误防呆改由 lint `W_UNKNOWN_ANNOTATION` 承担（新增规则）。 |
 | D4 | `{{...}}` 内嵌 `${X}` 的混合嵌套 | `{{a${dt}}}`：mbt 渲染为 `{{a2026-11-28}}`（块被 `$` 切分 → 花括号保持字面 + 变量照常替换）；本仓给 `{{a{dt}}}`（`vicText.formatEx` 的 `(?!})` 前瞻使紧跟 `}}` 的 `{dt}` 不替换）。**注**：mbt 金样**未覆盖**此格（327 只覆盖 `$${dt}`/`$$`/`{{dt}}`，且本仓对 327 逐字节 MATCH）。 | **裁定（2026-12-03）**：此格**只影响渲染 SQL 文本、不影响任务 DAG 结构**，不阻塞「同一份 vsql → 同 DAG」这一硬标准；且 mbt 无金样。按「改动面最小」**暂不改 vools 渲染管线**（xfail 保留锁定预期）；建议 mbt 补一格 `{{a${dt}}}` golden 防漂移。**低优先，不阻塞**。 |
-| D5 | **@loop 语法**：文档本仓=paren，mbt 实现+金样=range | **实测发现 mbt 自相矛盾**：`scan.mbt` 只认 `--@loop <名> in A..B`（golden 105/303/306/308/317 在用），但 mbt 自己的 `GRAMMAR_NOTES.md`/`PLAN_DAG_MODES §F5` 写的是 **paren** `--@loop 名(VAR[, 'sep']) { … --}`——**vools/Clip 实现的正是文档那版**。 | **裁定（2026-12-03）**：canonical `@loop` = **paren**（Clip 生产 + vools + mbt **文档**三方一致）→ **mbt 的实现与金样是漂移**。动作落 **mbt**（见 §11 handoff）：补 paren；**vools / Clip 不动**。 |
+| D5 | **@loop 语法**：文档本仓=paren，mbt 实现+金样=range | **实测发现 mbt 自相矛盾**：`scan.mbt` 只认 `--@loop <名> in A..B`（golden 105/303/306/308/317 在用），但 **mbt 自家 `AGENTS.md` §4 速查表**明确写 `--@loop [名](var[, 'sep']) [parallel_work_id=".."] { … --}`（**paren**），与 `GRAMMAR_NOTES.md`/`PLAN_DAG_MODES §F5` 一致——**vools/Clip 实现的正是这版**。 | **裁定（2026-12-03）**：canonical `@loop` = **paren**（Clip 生产 + vools + mbt **自家 AGENTS/文档**三方一致）→ **mbt 实现与金样是自造**（违其 AGENTS **R3「不自造语法」**）。动作落 **mbt**（§11 handoff）；**vools / Clip 不动**。 |
 | D6 | **输出契约不对等（S17 前提）** | mbt 金样 `.sql` / `.deps.txt` / `.plan.json` 是 mbt **自己的** render（注解行**透传为注释**）/ **语句级依赖图**（`S1: read …`/`S1 -> t [write]`）/ plan（`statements[]` 带 `deps/partitions`, `segments[].key`）；vools 的 `emit_sql`（加 `-- =====` 段头、**吞掉注解行**）/ `deps()`（**平铺读表列表**）/ `job_to_plan`（`nodes[]` 带**原文 text**，无 statements/checks/saves）是**另一套契约**。 | **实测**：emit_sql **8/14** 逐字节 match（05/14 差异=段头+注解行）；deps **0/8**（形态完全不同）；plan.json **键集零交集**。→ S17 原口径「100–327 逐字节/逐字段对拍」**前提不成立**。**裁定（2026-12-03）**：S17 **收敛为**「语料**可解析率**门禁 + **工程 DAG** 逐字节对拍」（当前唯一直接可比契约，S16 已过 301/305/307/315）；**不移植** mbt 的 render/deps/plan 契约进 vools（无生产需求、改动面大、逆「最小」）。 |
+| D7 | **`@sql` 语义分裂** | 现网（Clip/vools）= **段命名**（`--@sql 名`，合法标识符、文件内唯一）；mbt `scan.mbt:359-365` = **片段内联**（`--@sql 07_frag.sql` → 读文件内联）**兼任段名**（`scan.mbt:1047`）。mbt 金样 07/08/407 用 `.sql` 路径形态。 | **裁定（2026-12-03）**：以 mbt 自家 **AGENTS.md R3「不自造语法——`@sql` 文法语义一律沿用现网」** + §4 速查为准 → **canonical = 段命名（现网/vools）**；mbt 的片段内联属**自造**（违 R3）。**vools 不动**；动作在 mbt。 |
+| D8 | **`@save` 形态分歧** | 现网（Clip/vools）+ mbt 自家 `GRAMMAR_NOTES §12` = 两形态 `--@save dir:'目录'` / `--@save '/path/f_${VAR}.sql'`（引号路径）；mbt 金样 06/106/121/409/414 用**裸路径**（`--@save out/t1.sql`），106 还**堆叠**两条。 | **裁定（2026-12-03）**：以现网 + mbt 自家文档为准 → **canonical = `dir:`/引号路径两形态**（vools 已实现）；mbt 金样的裸路径/堆叠属**自造**（违 R3）。**vools 不动**；动作在 mbt。 |
 
 ## 8. 附：本计划立即可执行的第一刀
 
@@ -243,4 +245,12 @@
 **验收（mbt 侧）**：`moon test --target all` 全绿；新增 paren 金样 + 既有 range 金样同绿；同一份 paren vsql 在 mbt 出的 `loops[]` 与 vools `job_to_plan` 逐字段一致。
 
 **可选（D4 护栏）**：`tests/golden/project/` 增一格 `{{a${dt}}}` → 期望渲染 `{{a2026-11-28}}`，锁死该格真值防未来漂移。
+
+**D7 / D8（同裁定，动作均在 mbt）**
+
+- **D7 `@sql`**：现网 / AGENTS-R3 语义 = **段命名**；mbt 的**片段内联**（`--@sql <file>`，`scan.mbt:359-365`）属自造。改法：`--@sql <名>` 收敛为**纯命名**（识别标识符）；如需片段内联，**另立注解**（如 `--@include <file>`）。金样 07 / 08 / 407 改命名形态或迁新注解。
+- **D8 `@save`**：canonical = `--@save dir:'目录'` / `--@save '…sql'`（**引号**）两形态（同现网 + mbt `GRAMMAR_NOTES §12`）；mbt 金样 06 / 106 / 121 / 409 / 414 的**裸路径**改引号形态，**堆叠两条**（106）按「`dir:` 每段出一个文件」契约收敛。
+- **依据**：mbt 自家 **`AGENTS.md` R3「不自造语法：`@var`/`@loop`/`@check`/`@depgate`/`@resgate`/`@sql`/`@save`/`parallel_work_id`/`@run` 系列文法与语义一律沿用现网」** + §4 速查表（`@loop` = paren）。**三条自造（D5/D7/D8）同源同因。**
+
+**备注**：vools 侧对 D5/D7/D8 **一律不吸收**（不把 mbt 自造形态引入 vools，避免反向污染）；见 `test_vsql_conformance.py` 的 allowlist 归因。
 
