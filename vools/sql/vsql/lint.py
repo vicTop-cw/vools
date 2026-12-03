@@ -22,7 +22,7 @@ lint 的可接受局限。
 import re
 
 from .parser import Segment, LoopNode, _DIALECTS
-from .runtime import deps_of, writes_of
+from .runtime import Runtime, deps_of, writes_of
 
 __all__ = [
     "LintFinding", "LintReport", "lint", "lint_with_severity",
@@ -207,6 +207,25 @@ def _rule_check_legacy(segs, out):
                 "use `@depgate`/`@resgate`/`@check tb=..`"))
 
 
+def _rule_var_unbound(job, segs, loops, out):
+    """W_VAR_UNBOUND（SYNTAX §3/§6）：`${X}` ∉ flow_ctx → 原样透传 + 软提示。
+
+    已定义变量与循环变量（渲染期注入 flow_ctx）不报；转义 `$${X}` / `{{X}}`
+    由 refs_of 排除。warning 级不阻断。
+    """
+    names = set(getattr(v, "name", "") for v in (getattr(job, "var_defs", None) or []))
+    names.update(lp.var for lp in loops)
+    for s in segs:
+        seen = set()
+        for name in Runtime.refs_of(s.text or ""):
+            if name in names or name in seen:
+                continue
+            seen.add(name)
+            out.append(LintFinding(
+                "W_VAR_UNBOUND", "warning", s.line,
+                "unbound ${%s} passed through verbatim" % name))
+
+
 def _rule_endloop_unclosed(segs, out):
     """E_LOOP_UNCLOSED：悬挂 `--@endloop`（解析期未配对、被透传进段正文）。
 
@@ -274,6 +293,7 @@ def lint(job, available_dialects=None):
     _rule_uncovered_dep(segs, out)
     _rule_check_legacy(segs, out)
     _rule_unknown_annotation(segs, out)
+    _rule_var_unbound(job, segs, loops, out)
     _rule_endloop_unclosed(segs, out)
     _rule_dialect_unknown(segs, out, available_dialects)
     return LintReport(out)

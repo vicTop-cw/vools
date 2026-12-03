@@ -280,11 +280,10 @@ class TestS15Escape(object):
         rt = self._rt()
         assert rt.render("{{$X}}", {"X": "1"}) == "{{$X}}"
 
-    def test_brace_inner_missing_var_raises(self):
-        # 守卫：花括号内的 ${X} 缺变量必须报错，不得静默吞成空串
+    def test_brace_inner_missing_var_passes_through(self):
+        # 裁决 A / SYNTAX §3：花括号内未绑定的 ${X} 原样透传，不报错也不吞成空串
         rt = self._rt()
-        with pytest.raises(KeyError):
-            rt.render("{{a${nope}}}", {})
+        assert rt.render("{{a${nope}}}", {}) == "{{a${nope}}}"
 
     def test_no_internal_placeholder_leak(self):
         # `{{$$X}}`：$$ 转义 + 花括号共存时不得残留内部占位符（\x00…\x00）

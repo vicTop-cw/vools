@@ -1099,6 +1099,8 @@ class Job(object):
 
     def eval_vars(self, rt):
         ctx = CTX()
+        # SYNTAX §3：base_ctx 显式建模，只供 bind 期求值；渲染只认 flow_ctx。
+        ctx.base = rt.base_ctx()
         self._lazy = set()
         for v in self.var_defs:
             if v.kind == "str":
@@ -1201,12 +1203,8 @@ class Job(object):
                 pat = re.compile(r"\$\{" + name + r"\}|\$" + name + r"\b")
                 if pat.search(text):
                     text = pat.sub(lambda m, _v=c[name]: _v, text)
-        try:
-            return rt.render(text, c), c
-        except KeyError as e:
-            names = str(e).strip("'").split(";")
-            raise MissingVar("%s:%d  %s  缺失变量：%s"
-                             % (self.path, seg.line, seg.name or "seg", ", ".join(names)))
+        # SYNTAX §3：未绑定引用原样透传，不再 KeyError -> MissingVar 硬报错。
+        return rt.render(text, c), c
 
     # ---------- 输出 ----------
 

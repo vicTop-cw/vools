@@ -104,9 +104,9 @@ def test_a2_2_var_substitution_two_cases():
         "select * from db.u where ds=$Y ;\n")
     out2 = job2.emit_sql(_rt())
     assert "ds=20261101" in out2
-    # 补充：缺失变量 -> MissingVar
-    with pytest.raises(vsql.MissingVar):
-        vsql.compile_text("select * from db.t where ds='${NOPE}' ;").emit_sql(_rt())
+    # 裁决 A / SYNTAX §3：未绑定 ${NOPE} 原样透传（不再 MissingVar 硬报错）
+    out3 = vsql.compile_text("select * from db.t where ds='${NOPE}' ;").emit_sql(_rt())
+    assert "${NOPE}" in out3
 
 
 def test_a2_2_loop_expansion_two_cases():

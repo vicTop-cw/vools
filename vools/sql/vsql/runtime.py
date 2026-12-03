@@ -102,13 +102,20 @@ _SAFE_BUILTINS = {
 
 
 class CTX(dict):
-    """变量上下文；值一律 str。"""
+    """flow_ctx（值一律 str）；`.base` 存执行器注入的 base_ctx（SYNTAX §3）。
+
+    base_ctx 只供 @var bind 期引用绑定/表达式求值使用，渲染器不消费、不校验。
+    """
+
+    def __init__(self, *args, **kwargs):
+        self.base = kwargs.pop("base", None)
+        dict.__init__(self, *args, **kwargs)
 
     def put(self, k, v):
         self[k] = "" if v is None else str(v)
 
     def child(self, extra):
-        d = CTX(self)
+        d = CTX(self, base=self.base)
         for k, v in extra.items():
             d.put(k, v)
         return d
@@ -869,19 +876,8 @@ class Runtime(object):
     # ---------- 变量表达式 ----------
 
     def namespace(self, ctx):
-        """@var 表达式可用的命名空间（内置白名单 + 注入 API + 已定义变量）。"""
-        ns = {
-            "run_date": self.run_date,
-            "run_date_std": _to_std_date(self.run_date),
-            "day_add": _day_add,
-            "get_months": self._get_months,
-            "get_days": self._get_days,
-            "get_weeks": self._get_weeks,
-            "vDF": self._vdf,
-            "vPg": self._vpg,
-        }
-        if self._extra_ns:
-            ns.update(self._extra_ns)
+        """@var 表达式命名空间 = base_ctx + 已定义的 flow_ctx（SYNTAX §3.2）。"""
+        ns = self.base_ctx()
         ns.update(dict(ctx))
         return ns
 
@@ -922,31 +918,60 @@ class Runtime(object):
                 names.extend(_REF_BRACED.findall(v))
         return names
 
-    def render(self, text, ctx):
-        """归一占位符 -> formatEx -> 还原转义。"""
-        masked, store = _mask_escapes(text)
-        refs = [m.group(1) or m.group(2) for m in _REF.finditer(masked)]
-        # `{{…$…}}` 花括号内的 ${X} 也是引用：缺变量不得被静默吞掉。
-        for k, v in store.items():
-            if k.startswith("\x00B"):
-                refs.extend(_REF_BRACED.findall(v))
-        missing = sorted(set([r for r in refs if r not in ctx]))
-        if missing:
-            raise KeyError(";".join(missing))   # 由 vsql 转成 MissingVar（带全部缺失）
+    def base_ctx(self):
+        """SYNTAX §3：执行器注入的 base_ctx（只供 @var bind 期求值/引用绑定）。
 
-        # 解析 `{{…$…}}` 内部的 ${X}（对齐 mbt 按 $ 切块：花括号保字面、变量照常替换；
-        # 花括号内**不带**花括号的 `$X` 保持字面，与 mbt 一致）。
+        渲染器**不消费、不校验**本命名空间：未绑定的 `${X}` 原样透传。
+        """
+        ns = {"run_date": self.run_date,
+              "run_date_std": _to_std_date(self.run_date),
+              "day_add": _day_add,
+              "get_months": self._get_months,
+              "get_days": self._get_days,
+              "get_weeks": self._get_weeks,
+              "vDF": self._vdf, "vPg": self._vpg}
+        ns.update(self._extra_ns)
+        return ns
+
+    def render(self, text, flow_ctx):
+        """SYNTAX §3 双上下文渲染：只替换 `${X} ∈ flow_ctx`，其余原样透传。
+
+        base_ctx 不参与占位符替换；未绑定引用（含 `{{a${X}}}` 内部）以哨兵
+        保护后原样还原，不抛 KeyError/MissingVar（软提示由 lint W_VAR_UNBOUND）。
+        """
+        ctx = flow_ctx
+        masked, store = _mask_escapes(text)
+        kept = {}       # 哨兵 -> 未绑定占位符原文
+
+        def keep(token):
+            key = "\x00U%d\x00" % len(kept)
+            kept[key] = token
+            return key
+
+        # `{{…$…}}` 内的 ${X}（对齐 mbt 按 $ 切块：花括号保字面、变量照常替换）。
         for k, v in list(store.items()):
             if k.startswith("\x00B"):
-                store[k] = _REF_BRACED.sub(lambda m: str(ctx[m.group(1)]), v)
+                def _inner(m):
+                    n = m.group(1)
+                    return str(ctx[n]) if n in ctx else keep(m.group(0))
+                store[k] = _REF_BRACED.sub(_inner, v)
 
-        t = re.sub(r"\$\{([A-Za-z_]\w*)\}", r"{\1}", masked)
-        t = re.sub(r"\$([A-Za-z_]\w*)", r"{\1}", t)
+        def _braced(m):
+            n = m.group(1)
+            return ("{%s}" % n) if n in ctx else keep(m.group(0))
+        t = re.sub(r"\$\{([A-Za-z_]\w*)\}", _braced, masked)
+
+        def _plain(m):
+            n = m.group(1)
+            return ("{%s}" % n) if n in ctx else keep(m.group(0))
+        t = re.sub(r"\$([A-Za-z_]\w*)", _plain, t)
+
         out = self.formatter(t, ctx)
         out = out.replace("\x00DOLLAR\x00", "$")
-        # 反向还原：花括号掩码（后插入）的值里可能内嵌 $$ 掩码键（如 `{{$$X}}`），
-        # 先还原花括号、再还原 $$ 键。
+        # 反向还原：花括号掩码值里可内嵌 $$ 掩码键，先还原花括号、再还原 $$ 键。
         for k, v in list(store.items())[::-1]:
+            out = out.replace(k, v)
+        for k, v in kept.items():
             out = out.replace(k, v)
         return out
 
