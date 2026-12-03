@@ -526,6 +526,14 @@ def compile_text(text, path="<text>"):
                     err("@var 后缺少 {", ln)
                 i += 2
             else:
+                # v2 对齐 vsql-mbt（scan.mbt 行式分支）：legacy `--@var <名> <值>`
+                # （deprecated；mbt golden 327/105/110 在用）。值**原样**取余下
+                # 全部文本（不脱引号，与 mbt `split_once_space` 一致）。
+                _sp = rest.split(None, 1)
+                if len(_sp) == 2 and re.match(r"^[A-Za-z_]\w*$", _sp[0]):
+                    var_defs.append(VarDef(_sp[0], "str", _sp[1].strip(), ln))
+                    i += 1
+                    continue
                 err("@var 语法错：%s" % rest, ln)
 
             closed = False
