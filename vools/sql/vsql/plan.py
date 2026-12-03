@@ -1,19 +1,24 @@
 # -*- coding: utf-8 -*-
-"""vools.sql.vsql.plan — IR(plan.json) schema v1 序列化 / 重装载。
+"""vools.sql.vsql.plan — IR(plan.json) 序列化 / 重装载。
 
-2026-11-24 W2（计划 §3-W2 / §7 12 月 MoonBit 衔接）：
-IR 序列化为 plan.json（schema v1，字段定义见 plan_schema.md，字段写死），
-12 月的 vsql-mbt 必须能消费同一份 plan.json 并 emit 等价 SQL；
-两侧由同一批 golden case 校验（A2.5 round-trip 是 Python 侧的基线）。
+2026-12-03（裁决 B / SYNTAX §7）：**产出侧**完全重写为工程级扁平契约——
+顶层 `version/template/vars[]/loops[]/checks[]/statements[]/saves[]/segments[]`；
+不再产出 `src/base_dir/source/nodes[]`。`version` 恒 1（换轨非升版）。
 
-plan.json 是**编译期 IR**：变量定义与 SQL 文本保留 $X/${X} 占位符原文，
-不烘焙运行时取值；变量求值 / @loop 展开 / 渲染仍由各侧运行时完成。
+**读取侧**双轨：新扁平结构按真源解析；旧 v1（`src/nodes`）仍可装载，
+未知键忽略。SYNTAX §7 只追加字段，故 `template_path/template_root/order/parent`
+等为圆往返所需的追加键，不改变真源字段语义。
+
+圆往返判据（T0.5.1 R3）：`compile_text → job_to_plan → plan_to_job` 的
+`emit_sql` 逐字一致；mbt golden 逐字段对拍按可达性 ratchet 放 T0.6.1。
 """
 import json
 import os
+import re
 
 from .errors import VsqlError
 from .parser import Job, Segment, LoopNode, VarDef
+from .runtime import deps_of, split_statements
 
 __all__ = [
     "SCHEMA_VERSION", "PlanError",
@@ -28,10 +33,7 @@ class PlanError(VsqlError):
 
 
 def _loop_mode(node, var_defs):
-    """v2 展开策略：变量值编译期可解（`str` 字面量）且按 sep 拆分 ≤100 → static。
-
-    与 vsql-mbt PLAN_DAG_MODES §2.2 同口径（≤100 静态展开，超出/不可解 → dynamic）。
-    """
+    """变量值编译期可解（`str` 字面量）且按 sep 拆分 ≤100 → static。"""
     vd = None
     for v in var_defs:
         if v.name == node.var:
@@ -45,69 +47,224 @@ def _loop_mode(node, var_defs):
 
 
 def _annotate_loop_modes(nodes, var_defs):
-    """递归为 loop 节点标注 mode（幂等；决定性的，供 plan 序列化）。"""
     for n in nodes:
         if isinstance(n, LoopNode):
             n.mode = _loop_mode(n, var_defs)
             _annotate_loop_modes(n.body, var_defs)
 
 
+def _walk_flat(nodes, loops, out=None):
+    """按文档序产出 `(segment, loop_path, idx_in_loop, order)`（含循环体）。"""
+    if out is None:
+        out = []
+    for n in nodes:
+        if isinstance(n, Segment):
+            lp = tuple(loops)
+            idx = sum(1 for s, l, _i, _o in out if l == lp) + 1
+            out.append((n, lp, idx, len(out)))
+        elif isinstance(n, LoopNode):
+            _walk_flat(n.body, loops + [n.name], out)
+    return out
+
+
+def _segment_key(job, seg, loop_path, idx_in_loop, order):
+    """SYNTAX §5.3：有 @sql/block 名 → {名}；loop 实例 → {名}__N；
+    无名无循环段保留 `<file>#<idx>`（仅旧 plan 读取路径的兼容形态）。"""
+    if getattr(seg, "name", None):
+        base = seg.name
+    elif loop_path:
+        base = loop_path[-1]
+    else:
+        base = "%s#%d" % (job.path, order + 1)
+    if loop_path:
+        return "%s__%d" % (base, idx_in_loop)
+    return base
+
+
+def _partitions_of(text):
+    m = re.search(r"\bpartition\s*\(([^)]*)\)", text or "", re.I)
+    return [p.strip() for p in m.group(1).split(",") if p.strip()] if m else []
+
+
+def _full_table_scan(text):
+    clean = re.sub(r"--[^\n]*", "", text or "")
+    return bool(re.search(r"\bselect\s+\*\s+from\b", clean, re.I)) \
+        and not re.search(r"\bwhere\b", clean, re.I)
+
+
 def job_to_plan(job):
-    """Job -> plan dict（schema v1）。字段见 plan_schema.md。"""
-    # v2：先为 loop 标注展开策略（static|dynamic），再序列化。
+    """Job -> SYNTAX §7 工程级扁平 plan dict（version 恒 1）。"""
     _annotate_loop_modes(job.nodes, job.var_defs)
+    flat = _walk_flat(job.nodes, [])
+
+    loops = []
+    def collect_loops(nodes, parent=None):
+        for n in nodes:
+            if isinstance(n, LoopNode):
+                loops.append({
+                    "name": n.name, "var": n.var, "sep": n.sep,
+                    "line": n.line, "end_line": getattr(n, "end_line", 0) or 0,
+                    "mode": getattr(n, "mode", None), "parent": parent,
+                    "parallel_work_id": getattr(n, "parallel_work_id", None),
+                    "order": len(loops),
+                })
+                collect_loops(n.body, n.name)
+    collect_loops(job.nodes)
+
+    segments, statements, saves, checks = [], [], [], []
+    stmt_no = 0
+    for seg, loop_path, idx_in_loop, order in flat:
+        key = _segment_key(job, seg, loop_path, idx_in_loop, order)
+        segments.append({
+            "key": key,
+            "name": getattr(seg, "name", None),
+            "line": getattr(seg, "line", 0),
+            "text": seg.text,
+            "kind": "block" if getattr(seg, "is_block", False) else "segment",
+            "loop": list(loop_path),
+            "order": order,
+            "check": bool(getattr(seg, "check", False)),
+            "check_mode": getattr(seg, "check_mode", None),
+            "check_opts": getattr(seg, "check_opts", None) or {},
+            "after": [dict(d) for d in (getattr(seg, "afters", None) or [])],
+            "transforms": list(getattr(seg, "transforms", None) or []),
+            "sinks": list(getattr(seg, "sinks", None) or []),
+            "dialect": getattr(seg, "dialect", None),
+            "includes": list(getattr(seg, "includes", None) or []),
+        })
+        if getattr(seg, "check", False):
+            checks.append({
+                "key": key, "name": getattr(seg, "name", None),
+                "mode": getattr(seg, "check_mode", None),
+                "opts": getattr(seg, "check_opts", None) or {},
+                "line": getattr(seg, "line", 0),
+            })
+        for mode, target in (getattr(seg, "saves", None) or []):
+            saves.append({"key": key, "mode": mode, "target": target,
+                          "line": getattr(seg, "line", 0)})
+        for text in split_statements(seg.text):
+            stmt_no += 1
+            statements.append({
+                "line": getattr(seg, "line", 0) + stmt_no - 1,
+                "deps": deps_of(text),
+                "partitions": _partitions_of(text),
+                "full_table_scan": _full_table_scan(text),
+                "text": text,
+                "key": key,
+            })
+
     out = {
         "version": SCHEMA_VERSION,
-        "src": job.path,
-        "base_dir": job.base_dir,
-        # v1 追加字段（向前兼容）：模板原文，parallel.run_key 需要；旧读取方忽略。
-        "source": getattr(job, "source", "") or "",
+        "template": getattr(job, "source", "") or "",
+        "template_path": job.path,
+        "template_root": job.base_dir,
         "vars": [
             {
                 "name": v.name, "kind": v.kind, "value": v.value,
                 "line": v.line, "pg": bool(v.pg), "expr": bool(v.expr),
-                # v1 追加可选字段：<~ 文件占位符映射。缺字段 = 无映射（旧 plan 兼容）。
                 "mapping": dict(v.mapping or {}),
-                # v1 追加（2026-12-02 对齐 vsql-mbt v2）：@run 家族方言与形态。
-                #   dialect : sqlite|pg|mysql|oracle|spark|""（配置默认）
-                #   run_form: "sql"（<-）| "file"（<~）| ""
-                # 旧键 pg/expr/kind 一律保留（读取方仍可只认旧键）。
                 "dialect": getattr(v, "dialect", "") or "",
                 "run_form": getattr(v, "run_form", "") or "",
             }
             for v in job.var_defs
         ],
-        "nodes": _nodes_to_plan(job.nodes),
+        "loops": loops,
+        "checks": checks,
+        "statements": statements,
+        "saves": saves,
+        "segments": segments,
     }
-    # v1 追加（SYNTAX §4.13）：仅在真的声明 --@dep 时落键，
-    # 保证无 dep 的旧 golden plan 逐字零漂移（追加字段按真源只读方忽略）。
     if getattr(job, "dep_decls", None):
         out["deps"] = [dict(d) for d in job.dep_decls]
     return out
 
+
+def _var_defs_from_plan(plan):
+    return [
+        VarDef(
+            v["name"], v["kind"], v["value"], v.get("line", 0),
+            pg=bool(v.get("pg", False)), expr=bool(v.get("expr", False)),
+            mapping=dict(v.get("mapping") or {}),
+            dialect=v.get("dialect", "") or "",
+            run_form=v.get("run_form", "") or "")
+        for v in (plan.get("vars") or [])
+    ]
+
+
+def _flat_job_from_plan(plan):
+    """SYNTAX §7 扁平契约 -> Job（圆往返保真）。"""
+    var_defs = _var_defs_from_plan(plan)
+    loops = []
+    for rec in (plan.get("loops") or []):
+        n = LoopNode(rec["name"], rec["var"], rec.get("sep", ","),
+                     rec.get("line", 0),
+                     parallel_work_id=rec.get("parallel_work_id"))
+        n.mode = rec.get("mode")
+        n.end_line = rec.get("end_line", 0)
+        loops.append((rec, n))
+    by_name = dict((rec["name"], node) for rec, node in loops)
+    var_of = dict((rec["name"], rec["var"]) for rec, _node in loops)
+    for rec, node in loops:
+        parent = by_name.get(rec.get("parent"))
+        if parent is not None:
+            parent.body.append(node)
+    roots = [node for rec, node in loops if not rec.get("parent")]
+
+    segments = []
+    for rec in (plan.get("segments") or []):
+        seg = Segment(rec.get("text", ""), rec.get("line", 0))
+        seg.name = rec.get("name")
+        seg.is_block = rec.get("kind") == "block"
+        seg.check = bool(rec.get("check", False))
+        seg.check_mode = rec.get("check_mode")
+        seg.check_opts = rec.get("check_opts") or {}
+        seg.afters = [dict(d) for d in (rec.get("after") or [])]
+        seg.transforms = list(rec.get("transforms") or [])
+        seg.sinks = list(rec.get("sinks") or [])
+        seg.dialect = rec.get("dialect")
+        seg.includes = list(rec.get("includes") or [])
+        lp = list(rec.get("loop") or [])
+        seg.loops = [(name, var_of.get(name, "")) for name in lp]
+        saves = [x for x in (plan.get("saves") or []) if x.get("key") == rec.get("key")]
+        if saves:
+            seg.saves = [(x["mode"], x["target"]) for x in saves]
+            seg.save = seg.saves[0]
+        segments.append((rec, seg))
+
+    for rec, seg in segments:
+        lp = list(rec.get("loop") or [])
+        if lp:
+            parent = by_name.get(lp[-1])
+            if parent is not None:
+                parent.body.append(seg)
+                continue
+        roots.append(seg)
+    roots.sort(key=lambda n: getattr(n, "line", 0))
+
+    path = plan.get("template_path") or "<text>"
+    root = plan.get("template_root") or ""
+    job = Job(path, root, var_defs, roots,
+              deps=plan.get("deps") or [])
+    job.source = plan.get("template", "") or ""
+    job.validate()
+    return job
+
+
 def plan_to_job(plan):
-    """plan dict -> Job（schema 校验失败抛 PlanError）。"""
+    """plan dict -> Job（新扁平契约 + 旧 v1 双轨；校验失败抛 PlanError）。"""
     if not isinstance(plan, dict):
         raise PlanError("plan.json 顶层必须是对象")
     if plan.get("version") != SCHEMA_VERSION:
         raise PlanError("plan.json version 必须为 %d，实际 %r"
                         % (SCHEMA_VERSION, plan.get("version")))
+    if "segments" in plan and "template" in plan:
+        return _flat_job_from_plan(plan)
     for key in ("src", "vars", "nodes"):
         if key not in plan:
             raise PlanError("plan.json 缺少必填字段：%s" % key)
-
-    var_defs = []
-    for v in plan["vars"]:
-        var_defs.append(VarDef(
-            v["name"], v["kind"], v["value"], v.get("line", 0),
-            pg=bool(v.get("pg", False)), expr=bool(v.get("expr", False)),
-            mapping=dict(v.get("mapping") or {}),
-            dialect=v.get("dialect", "") or "",
-            run_form=v.get("run_form", "") or ""))
-
+    var_defs = _var_defs_from_plan(plan)
     nodes = _nodes_from_plan(plan["nodes"])
     job = Job(plan["src"], plan.get("base_dir") or "", var_defs, nodes)
-    # v1 追加字段（向前兼容）：缺该字段的旧 plan 仍可装载，source 留空。
     job.source = plan.get("source", "") or ""
     job.dep_decls = [dict(d) for d in (plan.get("deps") or [])]
     job.validate()
@@ -115,7 +272,6 @@ def plan_to_job(plan):
 
 
 def dump_plan(job, path, indent=2):
-    """Job -> plan.json 文件；返回 path。"""
     text = json.dumps(job_to_plan(job), indent=indent, ensure_ascii=False)
     d = os.path.dirname(os.path.abspath(path))
     if d and not os.path.isdir(d):
@@ -126,52 +282,35 @@ def dump_plan(job, path, indent=2):
 
 
 def load_plan(path):
-    """plan.json 文件 -> Job（A2.5 重装载入口）。"""
     with open(path, "r", encoding="utf-8") as f:
         plan = json.load(f)
     return plan_to_job(plan)
 
 
-# ---------------- 内部：节点树 ----------------
+# ---------------- 旧 v1 读取路径（<file>#<idx> 仅留此处，裁决 B）
 
 def _nodes_to_plan(nodes):
+    """旧 v1 节点树（保留供旧 golden 读取方/回归锁使用）。"""
     out = []
     for n in nodes:
         if isinstance(n, Segment):
-            d = {
-                # v1 追加（2026-12-02 对齐 vsql-mbt v2）：`@block` 段 kind="block"，
-                # 普通段仍为 "segment"（旧读取方按 "segment" 分支不受影响）。
+            out.append({
                 "kind": "block" if getattr(n, "is_block", False) else "segment",
-                "name": n.name,
-                "line": n.line,
-                "text": n.text,
-                "check": bool(n.check),
-                "check_mode": n.check_mode,
+                "name": n.name, "line": n.line, "text": n.text,
+                "check": bool(n.check), "check_mode": n.check_mode,
                 "check_opts": n.check_opts or {},
                 "save": list(n.save) if n.save else None,
                 "loops": [[ln, lv] for ln, lv in n.loops],
-                # v1 追加：段修饰与文件级依赖（解析层结构化；规划层消费见 v2 计划）。
                 "transforms": list(getattr(n, "transforms", []) or []),
                 "sinks": list(getattr(n, "sinks", []) or []),
                 "dialect": getattr(n, "dialect", None),
                 "after": [dict(d) for d in (getattr(n, "afters", []) or [])],
-            }
-            # v1 追加（SYNTAX §4.7 / §4.6）：仅实际用到时才落键——堆叠 save
-            # 超过一条、或存在 --@include 时；无新形态的旧 golden 逐字零漂移。
-            saves = getattr(n, "saves", None) or []
-            if len(saves) > 1:
-                d["saves"] = [list(s) for s in saves]
-            includes = getattr(n, "includes", None) or []
-            if includes:
-                d["includes"] = list(includes)
-            out.append(d)
+            })
         elif isinstance(n, LoopNode):
             out.append({
-                "kind": "loop",
-                "name": n.name, "var": n.var, "sep": n.sep, "line": n.line,
-                # v1 追加字段：并行声明（None=串行；""=运行期 engine；非空=固定）
+                "kind": "loop", "name": n.name, "var": n.var, "sep": n.sep,
+                "line": n.line,
                 "parallel_work_id": getattr(n, "parallel_work_id", None),
-                # v1 追加（v2）：展开策略 static|dynamic（值编译期可解且 ≤100 → static）
                 "mode": getattr(n, "mode", None),
                 "body": _nodes_to_plan(n.body),
             })
@@ -185,43 +324,23 @@ def _nodes_from_plan(nodes):
     for n in nodes:
         if not isinstance(n, dict) or "kind" not in n:
             raise PlanError("IR 节点缺少 kind 字段：%r" % (n,))
-        if n["kind"] == "segment":
+        if n["kind"] in ("segment", "block"):
             seg = Segment(n["text"], n.get("line", 0))
             seg.name = n.get("name")
+            seg.is_block = n["kind"] == "block"
             seg.check = bool(n.get("check", False))
             seg.check_mode = n.get("check_mode")
             seg.check_opts = n.get("check_opts") or {}
             save = n.get("save")
             seg.save = (save[0], save[1]) if save else None
-            # v1 追加键：新 plan 读 saves/includes；缺键的旧 plan 回落到单 save。
-            seg.saves = ([tuple(s) for s in n["saves"]] if "saves" in n
-                         else ([seg.save] if seg.save else []))
+            seg.saves = [tuple(x) for x in n["saves"]] if "saves" in n \
+                else ([seg.save] if seg.save else [])
             seg.includes = list(n.get("includes") or [])
             seg.loops = [(p[0], p[1]) for p in (n.get("loops") or [])]
             seg.transforms = list(n.get("transforms") or [])
             seg.sinks = list(n.get("sinks") or [])
             seg.dialect = n.get("dialect")
             seg.afters = [dict(d) for d in (n.get("after") or [])]
-            out.append(seg)
-        elif n["kind"] == "block":
-            # v2：`@block` 段；回读为 Segment + is_block=True（保持 isinstance 语义）
-            seg = Segment(n["text"], n.get("line", 0))
-            seg.name = n.get("name")
-            seg.check = bool(n.get("check", False))
-            seg.check_mode = n.get("check_mode")
-            seg.check_opts = n.get("check_opts") or {}
-            save = n.get("save")
-            seg.save = (save[0], save[1]) if save else None
-            # v1 追加键：新 plan 读 saves/includes；缺键的旧 plan 回落到单 save。
-            seg.saves = ([tuple(s) for s in n["saves"]] if "saves" in n
-                         else ([seg.save] if seg.save else []))
-            seg.includes = list(n.get("includes") or [])
-            seg.loops = [(p[0], p[1]) for p in (n.get("loops") or [])]
-            seg.transforms = list(n.get("transforms") or [])
-            seg.sinks = list(n.get("sinks") or [])
-            seg.dialect = n.get("dialect")
-            seg.afters = [dict(d) for d in (n.get("after") or [])]
-            seg.is_block = True
             out.append(seg)
         elif n["kind"] == "loop":
             node = LoopNode(n["name"], n["var"], n.get("sep", ","),

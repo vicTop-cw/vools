@@ -101,3 +101,44 @@
   均为**可选新增**：旧 plan 不含这些键时按原语义装载（meta 模式无结果核验）；
   新 plan 含这些键时序列化/反序列化必须**原样保留**（不做白名单裁剪）。
 - 读取方必须忽略未知键（向前兼容）；**不升 version，仍为 `1`**。
+
+## §7 工程级扁平契约换轨（2026-12-03，裁决 B / T0.5.1）
+
+> 真源：`../vsql-mbt/SYNTAX/vsql_syntax.md` §7；定案计划：
+> `../../workbuddy/plan/PLAN_vsql_syntax_truth_20261203.md` §3-P4。**仍为
+> version=1**（换轨非升版）。产出侧完全重写；读取侧双轨兼容旧 v1。
+
+**产出侧 `job_to_plan` 顶层字段集**（`version` 恒 `1`）：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `version` | int | 恒 `1` |
+| `template` | string | 模板原文（替代旧 `source`；`parallel.run_key` 批次键） |
+| `vars` | array | 变量定义（`name/kind/value/line` + `dialect/run_form/pg/expr/mapping`） |
+| `loops` | array | paren 款 `{name,var,sep,line,end_line,mode,parent,...}`；range 款（mbt 私有）`{name,start,end,...}` |
+| `checks` | array | `{key,name,mode,opts,line}` |
+| `statements` | array | `{line,deps[],partitions[],full_table_scan,text,key}`（mbt 契约） |
+| `saves` | array | `{key,mode,target,line}`（堆叠逐条） |
+| `segments` | array | `{key,transforms,sinks,dialect,...}`；`key` 为真源 §5.3 命名 `{名}` / `{名}__N`（无名 loop `loopN__N`） |
+
+**加性键**（模板路径/根、顶层 `--@dep`、loop 父链与顺序）：`template_path` /
+`template_root` / `deps` / `loops[].parent` / `loops[].order`。按 §7「读取方
+忽略未知键」消费，不改变真源字段语义。
+
+**换轨删除键**：产出侧不再写 `src` / `base_dir` / `source` / `nodes[]`；
+它们仅保留在**读取侧旧 v1 兼容路径**（`plan_to_job` 见 `src/nodes` 时走
+旧解析）。
+
+**读取侧 `plan_to_job` 双轨**：
+
+- 新扁平契约：顶层含 `segments` + `template` → `_flat_job_from_plan`（含
+  loop 组树重建、`saves` 按 `key` 回填、`includes`/`after`/`dialect` 还原）；
+- 旧 v1：含 `src`/`vars`/`nodes` → `_nodes_from_plan`（零回归）；
+- `version != 1` 一律 `PlanError`（fail-closed）。
+
+**判据（R3 修正）**：产出字段集与 §7 逐项对照（self-consistency）+ 圆往返
+`compile_text → job_to_plan → plan_to_job` 的 `emit_sql` 逐字一致；mbt golden
+逐字段对拍按可达性 ratchet 放 P5，不作本切片硬判据。
+
+对应测试：`test_vsql_plan_flat_contract.py`（新增）、`test_plan.py`（圆往返）、
+`test_vsql_project_dag.py`（§5.3 语义键 + §5.5 loop 组边）。

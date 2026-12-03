@@ -292,17 +292,17 @@ def test_parallel_groups_and_run_key():
 def test_parallel_plan_roundtrip_keeps_declaration():
     """plan.json v1 追加字段：并行声明与 source 必须 round-trip 保真。"""
     job = _parallel_job('parallel_work_id="eng-fixed" ')
+    from vools.sql.vsql import plan as vplan
     plan = vsql.job_to_plan(job)
-    assert plan["nodes"][0]["parallel_work_id"] == "eng-fixed"
-    assert plan["source"] == _parallel_text('parallel_work_id="eng-fixed" ')
+    assert plan["loops"][0]["parallel_work_id"] == "eng-fixed"
+    assert plan["template"] == _parallel_text('parallel_work_id="eng-fixed" ')
     restored = vsql.plan_to_job(plan)
     assert restored.nodes[0].parallel_work_id == "eng-fixed"
-    # 旧 plan 缺追加字段 -> 兼容为串行
-    old = dict(plan)
-    old.pop("source")
-    old_nodes = [dict(n) for n in plan["nodes"]]
+    # 旧 v1 plan 缺追加字段 -> 兼容为串行（读取侧双轨）
+    old_nodes = vplan._nodes_to_plan(job.nodes)
     old_nodes[0].pop("parallel_work_id")
-    old["nodes"] = old_nodes
+    old = {"version": 1, "src": "a.vsql", "base_dir": "", "vars": plan["vars"],
+           "source": "", "nodes": old_nodes}
     assert vsql.plan_to_job(old).nodes[0].parallel_work_id is None
 
 

@@ -43,16 +43,23 @@ class ProjectError(VsqlError):
 
 
 class DagNode(object):
-    """工程级 DAG 的一个节点（`key = <file>#<idx>`）。"""
+    """工程级 DAG 的一个节点（稳定键 `key = <file>#<idx>`）。
 
-    __slots__ = ("key", "file", "idx", "name", "deps")
+    SYNTAX §5.3 / §5.5 双轨：稳定 `key` 供旧计划读取路径与金样对拍，
+    `semantic_key` 为真源命名形态 `{名}` / `{名}__N`（无名 loop 为
+    `loopN__N`）；二者皆确定性生成，golden 文本只看 `key` 故零漂移。
+    """
 
-    def __init__(self, key, file, idx, name, deps):
+    __slots__ = ("key", "file", "idx", "name", "deps", "semantic_key")
+
+    def __init__(self, key, file, idx, name, deps, semantic_key=None):
         self.key = key
         self.file = file
         self.idx = idx
         self.name = name
         self.deps = list(deps)
+        # §5.3：有 @sql/block 名 → {名}；loop 内 → {基名}__N（无名 loopN__N）。
+        self.semantic_key = semantic_key or key
 
     def __repr__(self):
         return "DagNode(%r, deps=%r)" % (self.key, self.deps)
@@ -77,9 +84,14 @@ class DagGraph(object):
 
     def __init__(self, nodes, warnings, dialect="", dialects=None,
                  lint_severity=None, dep_gates=None, jobs=None,
-                 lint_reports=None):
+                 lint_reports=None, group_edges=None, loop_groups=None):
         self.nodes = list(nodes)
         self.warnings = list(warnings)
+        # SYNTAX §5.5：loop 组边（迭代扇出/汇聚的 barrier 边），加性字段，
+        # 不参与 order/after 的传递归约（golden 零漂移）。
+        self.group_edges = list(group_edges or [])
+        # §5.3：loop 组结构 [{file, name, var, members:[semantic_key], ...}]。
+        self.loop_groups = list(loop_groups or [])
         self.dialect = dialect
         self.dialects = list(dialects) if dialects is not None else ["sqlite"]
         self.lint_severity = list(lint_severity or [])
@@ -105,6 +117,24 @@ def node_key(file, idx):
     return "%s#%d" % (file, idx)
 
 
+def semantic_node_key(file, seg, idx, loop_idx=1):
+    """真源 §5.3 节点命名：有 @sql/block 名 → `{名}`；loop 展开实例 →
+    `{名}__N`（无名 loop 自动 `loopN`，即 `loopN__N`）。
+
+    `loop_idx` 为该段在其 loop 展开组内的 1-based 序号（对齐 plan.py
+    `_segment_key` 的 `idx_in_loop`）；非循环无名段回退稳定键 `<file>#<idx>`
+    （§2.3 显示名，真源未给独立命名）。
+    """
+    name = getattr(seg, "name", None)
+    loops = getattr(seg, "loops", None) or []
+    if loops:
+        base = name or loops[-1][0]        # 最内层 loop 名（无名已自动 loopN）
+        return "%s__%d" % (base, loop_idx)
+    if name:
+        return name
+    return node_key(file, idx)
+
+
 # ---------------------------------------------------------------- 段清单
 
 def _file_segments(job):
@@ -127,6 +157,66 @@ def _lookup(registry, file):
         if name == file:
             return segs
     return None
+
+
+def _semantic_index(files):
+    """遍历 `[(file, Job)]` 节点树（与 `_file_segments` 同文档序），产出：
+
+    - `keys`   : {稳定键 `<file>#<idx>`: 真源 semantic_key}
+    - `loops`  : [{file, name, var, members:[稳定键], enter, exit, ...}]
+    - `groups` : [{from, to, kind:"group"}] 加性 barrier 边元数据
+
+    组边不并入 order/after 的传递归约（golden 零漂移），仅作真源 §5.5
+    结构对照与下游消费。
+    """
+    from .parser import LoopNode
+
+    keys = {}
+    loop_groups = []
+    group_edges = []
+    loop_counter = [0]
+
+    def file_walk(name, nodes, file_segs):
+        # 先建立 稳定键 -> idx 的反查（file_segs 已含 loop 体内段，文档序）
+        idx_of = {}
+        for j, s in enumerate(file_segs, 1):
+            idx_of[id(s)] = j
+
+        def walk(nodes, loop_path, members_of_loop):
+            for n in nodes:
+                if isinstance(n, Segment):
+                    idx = idx_of.get(id(n), 0)
+                    stable = node_key(name, idx)
+                    # 组内序号：最内层 loop 的成员计数（§5.3 __N）。
+                    loop_idx = 1
+                    if loop_path:
+                        inner = loop_path[-1]
+                        loop_idx = len(members_of_loop.get(inner, [])) + 1
+                    keys[stable] = semantic_node_key(name, n, idx, loop_idx)
+                    for lp_name in loop_path:
+                        members_of_loop.setdefault(lp_name, []).append(stable)
+                elif isinstance(n, LoopNode):
+                    loop_counter[0] += 1
+                    lname = n.name or ("loop%d" % loop_counter[0])
+                    members = []
+                    walk(n.body, loop_path + [lname], {lname: members})
+                    # 组内成员按顺序串成 barrier 的边元数据（加性）。
+                    for a, b in zip(members, members[1:]):
+                        group_edges.append({"from": a, "to": b,
+                                            "kind": "group", "loop": lname})
+                    loop_groups.append({
+                        "file": name, "name": lname, "var": n.var,
+                        "sep": n.sep, "members": members,
+                        "parallel_work_id": getattr(n, "parallel_work_id", None),
+                    })
+                else:
+                    walk(getattr(n, "body", None) or [], loop_path, members_of_loop)
+
+        walk(nodes, [], {})
+
+    for name, job in files:
+        file_walk(name, job.nodes, _file_segments(job))
+    return keys, loop_groups, group_edges
 
 
 def _resolve_ref(segs, ref):
@@ -158,6 +248,9 @@ def build_dag(files):
     （`E_AFTER_UNKNOWN` / `E_AFTER_SEG` / `E_CYCLE`）。
     """
     registry = [(name, _file_segments(job)) for name, job in files]
+
+    # SYNTAX §5.3/§5.5：真源语义键 + loop 组边（加性，不改 order/after 归约）。
+    semantic_keys, loop_groups, group_edges = _semantic_index(files)
 
     # SYNTAX §4.13：--@dep 只进闸门清单，绝不参与下方建边。
     dep_gates = []
@@ -235,8 +328,10 @@ def build_dag(files):
             key = node_key(name, j)
             deps = sorted(e[0] for e in kept if e[1] == key)
             nodes.append(DagNode(key, name, j,
-                                 getattr(seg, "name", None) or "", deps))
-    return DagGraph(nodes, warnings, dep_gates=dep_gates)
+                                 getattr(seg, "name", None) or "", deps,
+                                 semantic_key=semantic_keys.get(key)))
+    return DagGraph(nodes, warnings, dep_gates=dep_gates,
+                    group_edges=group_edges, loop_groups=loop_groups)
 
 
 def _reaches(edges, src, dst):
@@ -346,9 +441,11 @@ def lift_dag(graph, only):
                         if a not in deps:
                             deps.append(a)
         deps.sort()
-        nodes.append(DagNode(n.key, n.file, n.idx, n.name, deps))
+        nodes.append(DagNode(n.key, n.file, n.idx, n.name, deps,
+                             semantic_key=n.semantic_key))
     return DagGraph(nodes, warnings, graph.dialect, graph.dialects,
-                    graph.lint_severity)
+                    graph.lint_severity, group_edges=graph.group_edges,
+                    loop_groups=graph.loop_groups)
 
 
 # ---------------------------------------------------------------- 渲染
@@ -368,7 +465,8 @@ def dag_to_dict(graph):
     """DAG 的 JSON 视图（plan 侧 `nodes` / `warnings`，§6）。"""
     return {
         "nodes": [
-            {"key": n.key, "file": n.file, "idx": n.idx, "name": n.name,
+            {"key": n.key, "semantic_key": n.semantic_key,
+             "file": n.file, "idx": n.idx, "name": n.name,
              "deps": list(n.deps)}
             for n in graph.nodes
         ],
@@ -376,6 +474,9 @@ def dag_to_dict(graph):
             {"code": w.code, "key": w.key, "message": w.message}
             for w in graph.warnings
         ],
+        # SYNTAX §5.5 加性字段（旧读取方忽略未知键）。
+        "group_edges": [dict(d) for d in graph.group_edges],
+        "loop_groups": [dict(d) for d in graph.loop_groups],
     }
 
 

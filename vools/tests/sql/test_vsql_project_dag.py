@@ -289,6 +289,61 @@ class TestProjectEdges(object):
         assert e.code == "E_AFTER_UNKNOWN"
         assert str(e).startswith("E_AFTER_UNKNOWN: ")
 
+    # --- T0.5.1：真源 §5.3 语义键 + §5.5 loop 组边（加性，golden 零漂移）
+
+    def test_semantic_key_named_segment_and_block(self, tmp_path):
+        root = _proj(tmp_path, {"a.vsql":
+            "--@sql s1\nSELECT 1;\n--@block b2 {\nSET x=1;\n--}\n"})
+        g = build_project(root)
+        sem = dict((n.key, n.semantic_key) for n in g.nodes)
+        assert sem["a.vsql#1"] == "s1"
+        assert sem["a.vsql#2"] == "b2"
+        # 稳定键不变（golden 口径）
+        assert sorted(sem) == ["a.vsql#1", "a.vsql#2"]
+
+    def test_semantic_key_loop_instance_numbering(self, tmp_path):
+        root = _proj(tmp_path, {"a.vsql":
+            "--@sql top\nSELECT 0;\n--@loop L(D) {\nSELECT 1;\n"
+            "--@sql b\nSELECT 2;\n--}\n--@sql tail\nSELECT 9;\n"})
+        g = build_project(root)
+        sem = dict((n.key, n.semantic_key) for n in g.nodes)
+        assert sem["a.vsql#1"] == "top"
+        assert sem["a.vsql#2"] == "L__1"       # 无名段 + 有名 loop → {名}__N
+        assert sem["a.vsql#3"] == "b__2"       # 有名段在 loop 内 → {名}__N
+        assert sem["a.vsql#4"] == "tail"
+
+    def test_unnamed_loop_auto_loopN(self, tmp_path):
+        root = _proj(tmp_path, {"a.vsql": "--@loop(D) {\nSELECT 1;\n--}\n"})
+        g = build_project(root)
+        sem = dict((n.key, n.semantic_key) for n in g.nodes)
+        assert sem["a.vsql#1"] == "loop1__1"   # 无名 loop 自动 loopN
+
+    def test_loop_group_edges_additive(self, tmp_path):
+        root = _proj(tmp_path, {"a.vsql":
+            "--@loop L(D) {\nSELECT 1;\n--@sql b\nSELECT 2;\n"
+            "SELECT 3;\n--}\n"})
+        g = build_project(root)
+        assert len(g.loop_groups) == 1
+        lg = g.loop_groups[0]
+        assert lg["name"] == "L" and lg["var"] == "D"
+        assert lg["members"] == ["a.vsql#1", "a.vsql#2"]
+        # 组边只标注成员顺序，不进 deps（golden 零漂移）
+        assert {"from": "a.vsql#1", "to": "a.vsql#2",
+                "kind": "group", "loop": "L"} in g.group_edges
+        d = dag_to_dict(g)
+        assert d["group_edges"] == g.group_edges
+        # order 边仍在 deps
+        assert _deps(g)["a.vsql#2"] == ["a.vsql#1"]
+
+    def test_group_edges_do_not_break_golden_text(self, tmp_path):
+        root = _proj(tmp_path, {"a.vsql":
+            "--@loop L(D) {\nSELECT 1;\n--@sql b\nSELECT 2;\n--}\n"})
+        g = build_project(root)
+        # 文本视图只看稳定键 + deps，故含 loop 的 DAG 仍确定性
+        assert render_dag_text(g) == (
+            "a.vsql#1 deps:\n"
+            "a.vsql#2 deps: a.vsql#1\n")
+
     def test_yaml_config_invalid_value_types_ignored(self):
         # lint: 非 error/warning 的级别被忽略；dialects 缩进 >2 跳过
         cfg = parse_project_yaml("lint:\n  W_X: nope\n")

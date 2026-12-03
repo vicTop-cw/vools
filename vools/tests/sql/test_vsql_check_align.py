@@ -361,12 +361,11 @@ def test_t052_plan_golden_roundtrip(name):
     seg2 = [n for n in job2.nodes if getattr(n, "check", False)][0]
     assert seg2.check_mode == seg["check_mode"]
     assert seg2.check_opts == seg["check_opts"]
-    # 重生成与 golden 逐字一致（base_dir 随 cwd 而变，规范化后比对）
-    regen = json.loads(json.dumps(
-        _plan_job_to_plan(vsql.compile_text(_GOLDEN_CASES[name])),
-        ensure_ascii=False, sort_keys=True))
-    regen["base_dir"] = ""
-    assert regen == plan, name
+    # 裁决 B：产出侧已换轨为 SYNTAX §7 扁平契约，旧 golden 仍按旧 v1 装载；
+    # 判据改为语义圆往返——旧 golden 装载后的 emit_sql 与重编译逐字一致。
+    rt = _mk_rt()
+    regen_job = vsql.compile_text(_GOLDEN_CASES[name])
+    assert job2.emit_sql(rt) == regen_job.emit_sql(rt), name
 
 
 def test_t052_golden_semantics():

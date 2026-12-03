@@ -75,7 +75,7 @@ class TestInclude(object):
         job = compile_text("--@include frag.sql\nselect 2;\n",
                            os.path.join(d, "a.vsql"))
         plan = json.loads(json.dumps(vplan.job_to_plan(job)))
-        assert plan["nodes"][0]["includes"] == ["frag.sql"]
+        assert plan["segments"][0]["includes"] == ["frag.sql"]
         assert vplan.plan_to_job(plan).nodes[0].includes == ["frag.sql"]
 
 
@@ -104,6 +104,7 @@ class TestDepDeclaration(object):
             compile_text("--@dep db.src\nselect 1;\n", "a.vsql"))))
         assert plan["deps"][0]["raw"] == "db.src"
         assert vplan.plan_to_job(plan).dep_decls == plan["deps"]
+        assert "nodes" not in plan and "src" not in plan
 
     def test_dep_empty_rejected(self):
         with pytest.raises(ParseError) as ei:

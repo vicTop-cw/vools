@@ -93,5 +93,7 @@ class TestSaveForms(object):
         b = os.path.join(d, "b.sql")
         plan = json.loads(json.dumps(vplan.job_to_plan(compile_text(
             "--@save '%s'\n--@save '%s'\nselect 1;\n" % (a, b), "a.vsql"))))
-        assert plan["nodes"][0]["saves"] == [["file", a], ["file", b]]
+        assert plan["saves"] == [
+            {"key": "a.vsql#1", "mode": "file", "target": a, "line": 3},
+            {"key": "a.vsql#1", "mode": "file", "target": b, "line": 3}]
         assert vplan.plan_to_job(plan).nodes[0].saves == [("file", a), ("file", b)]

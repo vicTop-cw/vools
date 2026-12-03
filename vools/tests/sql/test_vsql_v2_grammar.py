@@ -296,15 +296,16 @@ class TestP2PlanIR(object):
         assert by["R"]["pg"] is True                     # 旧键保留
         assert by["DSS"]["dialect"] == "" and by["DSS"]["run_form"] == ""
 
-        blk = [n for n in plan["nodes"] if n["kind"] == "block"][0]
+        blk = [n for n in plan["segments"] if n["kind"] == "block"][0]
         assert blk["dialect"] == "pg"                    # postgres → pg 归一
         assert blk["transforms"] == ["py:m.f"]
         assert blk["sinks"] == ["pg:t mode=append"]
         assert blk["after"] == [{"file": "a.vsql", "segs": ["2"]}]
 
-        loops = dict((n["name"], n) for n in plan["nodes"] if n["kind"] == "loop")
+        loops = dict((n["name"], n) for n in plan["loops"])
         assert loops["mon_loop"]["mode"] == "static"     # 字面量 2 项 ≤100
         assert loops["file_loop"]["mode"] == "dynamic"   # file 变量不可编译期解
+        assert "nodes" not in plan and "src" not in plan
 
     def test_roundtrip_preserves_v2_keys(self):
         job = _job(_P2_TEXT)

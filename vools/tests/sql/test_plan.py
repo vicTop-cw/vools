@@ -59,8 +59,11 @@ def test_a2_5_roundtrip_via_file(tmpdir):
     with open(path, "r", encoding="utf-8") as f:
         plan = json.load(f)
     assert plan["version"] == 1
-    for key in ("src", "vars", "nodes"):
+    # SYNTAX §7 工程级扁平契约（裁决 B：不再产出 src/nodes）
+    for key in ("template", "vars", "loops", "checks",
+                "statements", "saves", "segments"):
         assert key in plan
+    assert "src" not in plan and "nodes" not in plan
 
 
 def test_a2_5_roundtrip_preserves_ir_semantics(tmpdir):
