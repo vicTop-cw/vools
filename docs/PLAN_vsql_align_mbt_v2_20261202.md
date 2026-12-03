@@ -188,7 +188,8 @@
 | D2 | 测试树有**两套** | 根 `tests/sql`（203 例，旧树）与包内 `vools/tests/sql`（148→166 例，11-30 批次起的同族） | 本次 v2 语法用例落**包内树**（`test_vsql_v2_grammar.py`）；两棵树需一次合并/口径统一（登记为后续清理项）。 |
 | D3 | **未知注解**的处置 | vsql-mbt：未知 `--@x` 一律 **Raw 透传**（scan.mbt 兜底，golden 110 铁证：`--@note …` 进 statement text 与渲染 SQL）；本仓原为**严格报错**。 | **裁定（2026-12-03）**：**对齐 mbt——透传**。理由：解析失败即无 DAG，直接破坏「同一份 vsql 三方都出 DAG」；改 vools（可改仓）。已实现：`parser` 未知注解分支改为并入段正文（含历史 `--@etl`）；笔误防呆改由 lint `W_UNKNOWN_ANNOTATION` 承担（新增规则）。 |
 | D4 | `{{...}}` 内嵌 `${X}` 的混合嵌套 | `{{a${dt}}}`：mbt 渲染为 `{{a2026-11-28}}`（块被 `$` 切分 → 花括号保持字面 + 变量照常替换）；本仓给 `{{a{dt}}}`（`vicText.formatEx` 的 `(?!})` 前瞻使紧跟 `}}` 的 `{dt}` 不替换）。**注**：mbt 金样**未覆盖**此格（327 只覆盖 `$${dt}`/`$$`/`{{dt}}`，且本仓对 327 逐字节 MATCH）。 | **裁定（2026-12-03）**：此格**只影响渲染 SQL 文本、不影响任务 DAG 结构**，不阻塞「同一份 vsql → 同 DAG」这一硬标准；且 mbt 无金样。按「改动面最小」**暂不改 vools 渲染管线**（xfail 保留锁定预期）；建议 mbt 补一格 `{{a${dt}}}` golden 防漂移。**低优先，不阻塞**。 |
-| D5 | **@loop 语法**：文档本仓=paren，mbt 实现+金样=range | **实测发现 mbt 自相矛盾**：`scan.mbt` 只认 `--@loop <名> in A..B`（golden 105/303/306/308/317 在用），但 mbt 自己的 `GRAMMAR_NOTES.md`/`PLAN_DAG_MODES §F5` 写的是 **paren** `--@loop 名(VAR[, 'sep']) { … --}`——**vools/Clip 实现的正是文档那版**。 | **裁定（2026-12-03）**：canonical `@loop` = **paren**（Clip 生产 + vools + mbt **文档**三方一致）→ **mbt 的实现与金样是漂移**。动作落 **mbt**：补 paren（解析 + var/sep 迭代 + plan `loops[]` 增 `var`/`sep`；range 保留为 mbt 私有扩展，零金样 churn）。**vools / Clip 不动**。跨仓变更（mbt 侧），登记为本计划产出。 |
+| D5 | **@loop 语法**：文档本仓=paren，mbt 实现+金样=range | **实测发现 mbt 自相矛盾**：`scan.mbt` 只认 `--@loop <名> in A..B`（golden 105/303/306/308/317 在用），但 mbt 自己的 `GRAMMAR_NOTES.md`/`PLAN_DAG_MODES §F5` 写的是 **paren** `--@loop 名(VAR[, 'sep']) { … --}`——**vools/Clip 实现的正是文档那版**。 | **裁定（2026-12-03）**：canonical `@loop` = **paren**（Clip 生产 + vools + mbt **文档**三方一致）→ **mbt 的实现与金样是漂移**。动作落 **mbt**（见 §11 handoff）：补 paren；**vools / Clip 不动**。 |
+| D6 | **输出契约不对等（S17 前提）** | mbt 金样 `.sql` / `.deps.txt` / `.plan.json` 是 mbt **自己的** render（注解行**透传为注释**）/ **语句级依赖图**（`S1: read …`/`S1 -> t [write]`）/ plan（`statements[]` 带 `deps/partitions`, `segments[].key`）；vools 的 `emit_sql`（加 `-- =====` 段头、**吞掉注解行**）/ `deps()`（**平铺读表列表**）/ `job_to_plan`（`nodes[]` 带**原文 text**，无 statements/checks/saves）是**另一套契约**。 | **实测**：emit_sql **8/14** 逐字节 match（05/14 差异=段头+注解行）；deps **0/8**（形态完全不同）；plan.json **键集零交集**。→ S17 原口径「100–327 逐字节/逐字段对拍」**前提不成立**。**裁定（2026-12-03）**：S17 **收敛为**「语料**可解析率**门禁 + **工程 DAG** 逐字节对拍」（当前唯一直接可比契约，S16 已过 301/305/307/315）；**不移植** mbt 的 render/deps/plan 契约进 vools（无生产需求、改动面大、逆「最小」）。 |
 
 ## 8. 附：本计划立即可执行的第一刀
 
@@ -220,4 +221,25 @@
 实测：包内树 **222 例 / 0 失败**（原 2 个 D1 parity **真跑**复绿，非 skip）、根树 **203 / 0**。
 
 **移交 mbt 待办**：D5 → `core/scan.mbt` 增 paren-loop 分支（`(VAR[, 'sep'])` + `var/sep` 迭代 + plan `loops[]` 增字段），range 保留；D4（可选）→ 补 `{{a${dt}}}` golden 锁定真值防漂移。
+
+---
+
+## 11. mbt 侧改动计划（handoff，2026-12-03）
+
+> 依据 §10-D5 裁定：canonical `@loop` = **paren**；mbt 的**实现 + 金样**是漂移。以下为**可执行改动计划**，交 vsql-mbt 仓按自身 FIST/ACL 流程执行（**本仓不代改 mbt**）。
+
+**目标**：让 vools/Clip 的 `--@loop 名(VAR[, 'sep']) [parallel_work_id="…"] { … --}` 能被 vsql-mbt 正确解析 → **同一份 vsql 三方出一致的任务 DAG**。
+
+**改动点（vsql-mbt 仓）**
+
+1. `core/scan.mbt` 的 `--@loop` 分支：在现有 range 分支旁**新增 paren 分支**——`--@loop <名>(<VAR>[, '<sep>'])`（`sep` 缺省 `,`），闭包由 `--}` / `--@endloop` 收（与现有一致）。
+2. `core/scan.mbt` `LoopSpec`：paren 款增 `var` / `sep` 字段；range 款保留 `start` / `end`。
+3. `emit/plan.mbt` `loops[]`：paren 款落 `{name, var, sep, line, end_line, mode}`；range 款保留 `{name, start, end, …}`。→ 与 vools `job_to_plan` 的 `loops[]`（`name/var/sep/line/mode`）对齐。
+4. `analyze/lint.mbt`：`E_LOOP_*` 按形态分流（range → `E_LOOP_RANGE`；paren → `E_LOOP_NAME` / `E_VAR_UNDEFINED`）。
+5. 金样：新增 paren-loop 用例（建议编号 `105b_plan_loops_paren`），期望 plan `loops[]` 含 `var`/`sep`；**range 金样（105/303/306/308/317）原样保留**（mbt 私有扩展）。
+6. 文档：`GRAMMAR_NOTES.md` / `PLAN_DAG_MODES §F5` **已是 paren，无需改**；仅补一句「range 形式为 mbt 私有扩展，非三方规范」。
+
+**验收（mbt 侧）**：`moon test --target all` 全绿；新增 paren 金样 + 既有 range 金样同绿；同一份 paren vsql 在 mbt 出的 `loops[]` 与 vools `job_to_plan` 逐字段一致。
+
+**可选（D4 护栏）**：`tests/golden/project/` 增一格 `{{a${dt}}}` → 期望渲染 `{{a2026-11-28}}`，锁死该格真值防未来漂移。
 
