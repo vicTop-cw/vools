@@ -36,24 +36,28 @@ GOLDEN = os.environ.get("VSQ_MBT_GOLDEN") or _find_golden()
 
 # 已知不可解析的语料（reasons = 未实现/形态差异；ratchet 允许清单）。
 # 任何**不在此表**的解析失败都会让 test_no_unexpected_parse_failure 变红。
+#
+# 归因（2026-12-03 裁定，见计划 §9-D5/D7/D8 与 §11）：以下三类均为 **vsql-mbt
+# 自造形态**（违其自家 AGENTS.md R3「不自造语法：现网构件文法语义一律沿用」），
+# canonical = 现网（Clip/vools）。**vools 不吸收**，动作在 mbt 侧。
 _UNPARSEABLE = {
-    # range-loop `--@loop <名> in A..B`（mbt 私有语法；动作在 mbt，见 §9-D5 / §11）
-    "09_unknown_annotation.vsql": "range-loop",
-    "105_plan_loops.vsql": "range-loop",
-    "301_lint_unclosed_loop.vsql": "range-loop",
-    "310_lint_multi_errors.vsql": "range-loop",
-    "311_lint_loop_ok.vsql": "range-loop",
-    "418_preflight_unclosed_loop.vsql": "range-loop",
-    # @save 形态差异（mbt `--@save <path>` 无 `dir:`）
-    "06_save_consumed.vsql": "save 形态",
-    "106_plan_saves.vsql": "save 形态",
-    "121_plan_mixed.vsql": "save 形态",
-    "409_pg_save_consumed.vsql": "save 形态",
-    "414_pg_save_and_check.vsql": "save 形态",
-    # @sql fragment-ref 形态（mbt `--@sql <file>` 引用片段文件）
-    "07_sql_inline.vsql": "sql fragment-ref",
-    "08_fragment_vars.vsql": "sql fragment-ref",
-    "407_pg_fragment.vsql": "sql fragment-ref",
+    # D5 range-loop `--@loop <名> in A..B`（mbt 自造；mbt §4 速查表本就写 paren）
+    "09_unknown_annotation.vsql": "D5 range-loop",
+    "105_plan_loops.vsql": "D5 range-loop",
+    "301_lint_unclosed_loop.vsql": "D5 range-loop",
+    "310_lint_multi_errors.vsql": "D5 range-loop",
+    "311_lint_loop_ok.vsql": "D5 range-loop",
+    "418_preflight_unclosed_loop.vsql": "D5 range-loop",
+    # D8 @save 裸路径（mbt 自造；canonical = dir:'..' / 引号路径）
+    "06_save_consumed.vsql": "D8 @save 裸路径",
+    "106_plan_saves.vsql": "D8 @save 裸路径+堆叠",
+    "121_plan_mixed.vsql": "D8 @save 裸路径",
+    "409_pg_save_consumed.vsql": "D8 @save 裸路径",
+    "414_pg_save_and_check.vsql": "D8 @save 裸路径",
+    # D7 @sql 片段内联（mbt 自造；canonical = 段命名）
+    "07_sql_inline.vsql": "D7 @sql 片段内联",
+    "08_fragment_vars.vsql": "D7 @sql 片段内联",
+    "407_pg_fragment.vsql": "D7 @sql 片段内联",
     # 其它（错误金样 / @var 形态）
     "417_preflight_scan_error.vsql": "@var 形态（错误金样）",
 }
