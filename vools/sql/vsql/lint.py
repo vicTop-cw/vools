@@ -47,6 +47,11 @@ KNOWN_ANNOTATIONS = frozenset([
 
 _ANN_RE = re.compile(r"^\s*--@([A-Za-z_][A-Za-z0-9_]*)")
 
+# 日期表达式族（SYNTAX §3.1）：run_date / run_day / run_week / run_month /
+# run_days / run_weeks / run_months（含 _std / 偏移 / &w）
+_DATE_FAMILY = re.compile(r"run_(?:date|day|week|month|days|weeks|months)\b")
+_DATE_PH = re.compile(r"\$\{([^{}]+)\}|\{([^{}]+)\}")
+
 
 class LintFinding(object):
     """一条 lint 结果。"""
@@ -403,6 +408,27 @@ def _rule_unknown_annotation(segs, out):
                 % (name, line.strip())))
 
 
+def _rule_date_without_bind(job, segs, out):
+    """W_DATE_WITHOUT_BIND（SYNTAX §3.1/§6）：模板用了 `run_date*` 日期占位符，
+    但 `@var` 未显式 `run_date <- run_date`——执行层（strict）将拒绝该模板。"""
+    hit = None
+    for s in segs:
+        for m in _DATE_PH.finditer(s.text or ""):
+            if _DATE_FAMILY.match(m.group(1) or m.group(2)):
+                hit = s
+                break
+        if hit is not None:
+            break
+    if hit is None:
+        return
+    if any(v.name == "run_date" for v in job.var_defs):
+        return                          # 已显式绑定 run_date
+    out.append(LintFinding(
+        "W_DATE_WITHOUT_BIND", "warning", hit.line,
+        "uses run_date* date placeholder without explicit "
+        "`run_date <- run_date` binding (execution layer will reject)"))
+
+
 # ---------------------------------------------------------------- 入口
 
 def lint(job, available_dialects=None):
@@ -417,6 +443,7 @@ def lint(job, available_dialects=None):
     _rule_uncovered_dep(segs, out)
     _rule_check_legacy(segs, out)
     _rule_unknown_annotation(segs, out)
+    _rule_date_without_bind(job, segs, out)
     _rule_dialect_warnings(segs, out, available_dialects)
     _rule_dangerous(segs, out)
     _rule_full_table_scan(segs, out)

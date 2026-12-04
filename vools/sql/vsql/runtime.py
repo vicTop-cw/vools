@@ -240,8 +240,9 @@ def _mask_escapes(text):
         store[key] = "$" + m.group(1)   # $$X -> 字面量 $X；$${X} -> 字面量 ${X}
         return key
 
-    # $$ 后跟 ${X} / $X 时整体视为字面量；单独 $$ 视为一个字面 $
-    masked = re.sub(r"\$\$(\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)", mask, text)
+    # $$ 后跟 ${X}/${<表达式>} / $X 时整体视为字面量（escape-wins，含日期表达式
+    # `$${run_date-1}` → 字面 `${run_date-1}`）；单独 $$ 视为一个字面 $
+    masked = re.sub(r"\$\$(\{[^{}]+\}|[A-Za-z_]\w*)", mask, text)
     masked = masked.replace("$$", "\x00DOLLAR\x00")
 
     # {{...}}：成对才转义；内容含 $ 时花括号保持字面（内部 ${X} 由 render 解析）。
@@ -960,6 +961,12 @@ class Runtime(object):
             n = m.group(1)
             return ("{%s}" % n) if n in ctx else keep(m.group(0))
         t = re.sub(r"\$\{([A-Za-z_]\w*)\}", _braced, masked)
+
+        # `${<非纯标识符>}`（如日期表达式 `${run_date-1}` / `${run_month-1&1}`）：
+        # 剥 `$` 归一为 `{…}`，交 formatEx 计算——对齐 Clip `vsql_runtime.render`
+        # （`${run_date-1}` → `20261202`）；纯标识符 `${X}` 已在上一步处理，
+        # 未绑定者以哨兵原样保留（SYNTAX §3 透传，不在此命中）。
+        t = re.sub(r"\$\{([^{}]+)\}", r"{\1}", t)
 
         def _plain(m):
             n = m.group(1)

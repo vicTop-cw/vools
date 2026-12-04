@@ -875,6 +875,29 @@ def _parse_var_line(s, ln, path):
         raise ParseError("%s:%d  变量定义语法错：%s" % (path, ln, s))
     name, op, raw_val = m.group(1), m.group(2), m.group(3).strip()
 
+    # SYNTAX §4.1 canonical：`@run` 家族置于**条目右值**、无括号——
+    #   NAME <- @run 'sql' / NAME <- @run_pg 'sql' / NAME <- @run_pg <~ 'f.sql'
+    # 旧独立行 `--@run NAME <- …` 为兼容形态（见函数头）。未知后缀 → E_RUN_DIALECT。
+    if op == "<-" and raw_val.startswith("@run"):
+        after = raw_val[4:].lstrip()
+        if after.startswith("_"):
+            mtok = re.match(r"^_([A-Za-z_]\w*)", after)
+            raw_suf = mtok.group(1).lower() if mtok else ""
+            suf = normalize_dialect(raw_suf)
+            if suf not in _DIALECTS:
+                raise ParseError(
+                    "%s:%d  [E_RUN_DIALECT] @run_ 后缀不是已知方言"
+                    "（sqlite|pg|mysql|oracle|spark）：_%s" % (path, ln, raw_suf))
+            after = after[len(raw_suf) + 1:].strip()
+            run_dialect = suf
+            pg = (suf == "pg")
+        is_run = True
+        if after.startswith("<~"):
+            op = "<~"
+            raw_val = after[2:].strip()
+        else:
+            raw_val = after
+
     if op == "<~":
         val = raw_val.strip()
         if not val.startswith("'"):
