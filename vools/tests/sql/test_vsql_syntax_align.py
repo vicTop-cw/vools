@@ -73,3 +73,40 @@ class TestG3DateWithoutBind(object):
 
     def test_no_warn_without_date_ph(self):
         assert "W_DATE_WITHOUT_BIND" not in _codes("select '${X}' from db.t;\n")
+
+
+class TestG1TwoPhaseRender(object):
+    """G1：两阶段渲染 strict / lenient（SYNTAX §3.1）。"""
+
+    def test_lenient_unbound_passthrough(self):
+        assert Runtime().render("'${X}'", {}) == "'${X}'"
+
+    def test_strict_unbound_raises_missingvar(self):
+        from vools.sql.vsql.errors import MissingVar
+        with pytest.raises(MissingVar):
+            Runtime().render("'${X}'", {}, mode="strict")
+
+    def test_strict_bound_ok(self):
+        assert Runtime().render("'${X}'", {"X": "1"}, mode="strict") == "'1'"
+
+    def test_strict_date_without_bind_raises_dateunbound(self):
+        from vools.sql.vsql.errors import DateUnbound
+        with pytest.raises(DateUnbound):
+            Runtime(run_date="20261203").render("'${run_date-1}'", {}, mode="strict")
+
+    def test_strict_date_with_bind_ok(self):
+        rt = Runtime(run_date="20261203")
+        out = rt.render("'${run_date-1}'", {"run_date": "20261203"}, mode="strict")
+        assert out == "'20261202'"
+
+    def test_strict_invalid_date_raises_dateexpr(self):
+        from vools.sql.vsql.errors import DateExprError
+        rt = Runtime(run_date="20261203")
+        with pytest.raises(DateExprError):
+            rt.render("'{run_month+0&32}'", {"run_date": "20261203"}, mode="strict")
+
+    def test_strict_literal_brace_not_false_positive(self):
+        # `{{run_date}}` 是字面 `{run_date}`，strict 下不得被误判为日期表达式
+        rt = Runtime(run_date="20261203")
+        assert rt.render("'{{run_date}}'", {"run_date": "20261203"},
+                         mode="strict") == "'{run_date}'"

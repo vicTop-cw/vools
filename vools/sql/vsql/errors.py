@@ -6,6 +6,7 @@
 """
 __all__ = [
     "VsqlError", "ParseError", "MissingVar", "CheckFailed", "Unsupported",
+    "DateUnbound", "DateExprError",
 ]
 
 
@@ -27,3 +28,15 @@ class CheckFailed(VsqlError):
 
 class Unsupported(VsqlError):
     pass
+
+
+class DateUnbound(VsqlError):
+    """SYNTAX §6 `E_DATE_UNBOUND`：strict 下用 run_date* 日期占位符却未显式绑定
+    `run_date <- run_date`（执行层拒绝该模板）。"""
+    code = "E_DATE_UNBOUND"
+
+
+class DateExprError(VsqlError):
+    """SYNTAX §6 `E_DATE_EXPR`：strict 下日期表达式非法（如 w/d 越界）或无法落地
+    （渲染后仍残留 run_date* 占位符）。"""
+    code = "E_DATE_EXPR"

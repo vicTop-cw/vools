@@ -33,7 +33,7 @@ G5 回灌契约（emitter 幂等透传）：
 import os
 import re
 
-from .errors import VsqlError
+from .errors import VsqlError, MissingVar, DateUnbound, DateExprError
 
 __all__ = [
     "Runtime", "default_runtime", "CTX",
@@ -62,6 +62,11 @@ class AssertFailed(Exception):
 # 变量引用：$X 或 ${X}；$$ 为转义
 _REF = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
 _REF_BRACED = re.compile(r"\$\{([A-Za-z_]\w*)\}")
+
+# 日期表达式族（SYNTAX §3.1）：run_date / run_day / run_week / run_month /
+# run_days / run_weeks / run_months（含 _std / 偏移 / &w）
+_DATE_FAMILY_R = re.compile(r"run_(?:date|day|week|month|days|weeks|months)\b")
+_DATE_PH_R = re.compile(r"\$\{([^{}]+)\}|\{([^{}]+)\}")
 _TMP_DOLLAR = "\x00DOLLAR\x00"
 
 # 伪前缀（不是库名）
@@ -934,19 +939,37 @@ class Runtime(object):
         ns.update(self._extra_ns)
         return ns
 
-    def render(self, text, flow_ctx):
-        """SYNTAX §3 双上下文渲染：只替换 `${X} ∈ flow_ctx`，其余原样透传。
+    def render(self, text, flow_ctx, mode="lenient"):
+        """SYNTAX §3/§3.1 双上下文渲染。
 
-        base_ctx 不参与占位符替换；未绑定引用（含 `{{a${X}}}` 内部）以哨兵
-        保护后原样还原，不抛 KeyError/MissingVar（软提示由 lint W_VAR_UNBOUND）。
+        - `lenient`（默认）：只替换 `${X} ∈ flow_ctx`，其余原样透传（上层预渲染；
+          未绑定由 lint `W_VAR_UNBOUND` 软提示）。
+        - `strict`（执行层）：未绑定普通占位符抛 `MissingVar`；用 run_date* 日期
+          占位符却未显式绑定 `run_date` 抛 `DateUnbound`（E_DATE_UNBOUND）；
+          日期表达式非法/无法落地（渲染后仍残留）抛 `DateExprError`（E_DATE_EXPR）。
         """
+        strict = (str(mode).lower() == "strict")
         ctx = flow_ctx
         masked, store = _mask_escapes(text)
-        kept = {}       # 哨兵 -> 未绑定占位符原文
+        kept = {}        # 哨兵 -> 未绑定占位符原文
+        unbound = set()  # strict：未绑定的普通占位符名
 
-        def keep(token):
+        # strict 预检（SYNTAX §3.1）：用 run_date* 日期占位符但 flow_ctx 无显式
+        # `run_date <- run_date` 绑定 → 执行层拒绝。
+        if strict and "run_date" not in ctx:
+            seen = [m.group(0) for m in _DATE_PH_R.finditer(text)
+                    if _DATE_FAMILY_R.match(m.group(1) or m.group(2))]
+            if seen:
+                raise DateUnbound(
+                    "run_date* placeholder without explicit "
+                    "`run_date <- run_date` binding: "
+                    + ", ".join(sorted(set(seen))[:5]))
+
+        def keep(token, name=None):
             key = "\x00U%d\x00" % len(kept)
             kept[key] = token
+            if strict and name:
+                unbound.add(name)
             return key
 
         # `{{…$…}}` 内的 ${X}（对齐 mbt 按 $ 切块：花括号保字面、变量照常替换）。
@@ -954,12 +977,12 @@ class Runtime(object):
             if k.startswith("\x00B"):
                 def _inner(m):
                     n = m.group(1)
-                    return str(ctx[n]) if n in ctx else keep(m.group(0))
+                    return str(ctx[n]) if n in ctx else keep(m.group(0), n)
                 store[k] = _REF_BRACED.sub(_inner, v)
 
         def _braced(m):
             n = m.group(1)
-            return ("{%s}" % n) if n in ctx else keep(m.group(0))
+            return ("{%s}" % n) if n in ctx else keep(m.group(0), n)
         t = re.sub(r"\$\{([A-Za-z_]\w*)\}", _braced, masked)
 
         # `${<非纯标识符>}`（如日期表达式 `${run_date-1}` / `${run_month-1&1}`）：
@@ -970,16 +993,28 @@ class Runtime(object):
 
         def _plain(m):
             n = m.group(1)
-            return ("{%s}" % n) if n in ctx else keep(m.group(0))
+            return ("{%s}" % n) if n in ctx else keep(m.group(0), n)
         t = re.sub(r"\$([A-Za-z_]\w*)", _plain, t)
 
         out = self.formatter(t, ctx)
+
+        # strict：渲染后仍残留 run_date* 占位符 → 日期表达式非法/无法落地。
+        # 在还原字面花括号哨兵之前判定，避免 `{{run_date}}` 字面被误判。
+        if strict:
+            for m in _DATE_PH_R.finditer(out):
+                if _DATE_FAMILY_R.match(m.group(1) or m.group(2)):
+                    raise DateExprError(
+                        "unresolved date expression: " + m.group(0))
+
         out = out.replace("\x00DOLLAR\x00", "$")
         # 反向还原：花括号掩码值里可内嵌 $$ 掩码键，先还原花括号、再还原 $$ 键。
         for k, v in list(store.items())[::-1]:
             out = out.replace(k, v)
         for k, v in kept.items():
             out = out.replace(k, v)
+
+        if strict and unbound:
+            raise MissingVar(";".join(sorted(unbound)))
         return out
 
     def resolve_fragment(self, path, base_dir):
