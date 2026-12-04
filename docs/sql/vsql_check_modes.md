@@ -2,6 +2,7 @@
 
 > 2026-11-29 vsql 对齐 Clip 2026-11-28（计划 `PLAN_vsql_align_clip_20261129.md`）。
 > 语法解析与执行语义逐字对齐 Clip 真源 `common/vsql.py` / `common/vsql_runtime.py`。
+> **语法真源**以 `vsql-mbt/SYNTAX/vsql_syntax.md`（唯一真源）为准；Clip 为**行为基准**。
 
 ## 一图速查
 

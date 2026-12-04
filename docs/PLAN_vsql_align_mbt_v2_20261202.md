@@ -1,7 +1,7 @@
 # vools.sql.vsql 对齐 vsql-mbt v2 语法与能力 计划（2026-12-02）
 
-> **真源**（唯一）：`../vsql-mbt/PLAN_DAG_MODES_20261201.md`（v0.6，节点模型 / DAG 生成 / plan schema / 金样口径）
-> ＋ `../vsql-mbt/docs/GRAMMAR_NOTES.md`（现网兼容语义 + v2 差异 §D + 配置裁定 §E）
+> **真源**（唯一，2026-12-03 升格）：`../vsql-mbt/SYNTAX/vsql_syntax.md`（**vsql 语法唯一真源**：词法/占位符/双 ctx/全部注解/错误码/plan 契约）。
+> 历史引用（已被真源取代，仅存档）：`../vsql-mbt/PLAN_DAG_MODES_20261201.md`、`../vsql-mbt/docs/GRAMMAR_NOTES.md`。
 > ＋ `../vsql-mbt/PLAN_SYNC_SINK_TRANSFORM_DIALECT_20261202.md`（`@transform` / `@sink` / `@dialect`）
 >
 > **本仓定位**：`vools/sql/vsql/` 是 **Python 侧参考实现**（parser / runtime / emitter / ordinals / plan / parallel）。
@@ -194,6 +194,7 @@
 | D7 | **`@sql` 语义分裂** | 现网（Clip/vools）= **段命名**（`--@sql 名`，合法标识符、文件内唯一）；mbt `scan.mbt:359-365` = **片段内联**（`--@sql 07_frag.sql` → 读文件内联）**兼任段名**（`scan.mbt:1047`）。mbt 金样 07/08/407 用 `.sql` 路径形态。 | **裁定（2026-12-03）**：以 mbt 自家 **AGENTS.md R3「不自造语法——`@sql` 文法语义一律沿用现网」** + §4 速查为准 → **canonical = 段命名（现网/vools）**；mbt 的片段内联属**自造**（违 R3）。**vools 不动**；动作在 mbt。 |
 | D8 | **`@save` 形态分歧** | 现网（Clip/vools）+ mbt 自家 `GRAMMAR_NOTES §12` = 两形态 `--@save dir:'目录'` / `--@save '/path/f_${VAR}.sql'`（引号路径）；mbt 金样 06/106/121/409/414 用**裸路径**（`--@save out/t1.sql`），106 还**堆叠**两条。 | **裁定（2026-12-03）**：以现网 + mbt 自家文档为准 → **canonical = `dir:`/引号路径两形态**（vools 已实现）；mbt 金样的裸路径/堆叠属**自造**（违 R3）。**vools 不动**；动作在 mbt。 |
 | D9 | **deps 读边口径**（Clip/vools vs mbt） | Clip/vools = **全局 `db.table` 扫描**（含非 FROM/JOIN 的点号引用，如 `struct.field`、无声明别名的 `a.b`、`merge into` 目标）；mbt `analyze/deps.mbt` = **只取 FROM/JOIN 目标**。另 `_FROM_JOIN` 有**贪心把 `join` 当上一表别名**之瑕（`from a join b` 时 `join` 被吃成 alias → 多 join 时后续表别名不捕获 → `b.x` 泄漏）。 | **实测**：`deps_of("select a.b, c.d from db.t")` → vools `['a.b','c.d','db.t']`（mbt 应仅 `['db.t']`）。**裁定（2026-12-03）**：**不改**——vools 受 **a2_1 Clip-parity 硬约束**（Clip = 生产在跑；改即破 parity，见 test_vsql.py::test_a2_1/_guard_readonly_and_deps）。登记为「Clip↔mbt 输出契约不同」的子项（与 §9-D6 同族）。**动作（若要对齐）= mbt 侧改**。 |
+| D10 | **`E_VAR_UNDEFINED` 码名** | SYNTAX §3.1 正文写 strict 下未绑定变量报 `E_VAR_UNDEFINED`；但 **§6 码表未列该行**（只列 `W_VAR_UNBOUND`）——**真源自相缺行**。HANDOFF §4.0 又写「抛 `MissingVar`」。 | **裁定（2026-12-03）**：vools 用异常类 **`MissingVar`** 且带 **`code = "E_VAR_UNDEFINED"`**（类名沿 Clip/HANDOFF，码名沿 SYNTAX §3.1）。**动作 = mbt 侧**：SYNTAX §6 码表补 `E_VAR_UNDEFINED` 行，消除真源缺行。 |
 
 ## 8. 附：本计划立即可执行的第一刀
 

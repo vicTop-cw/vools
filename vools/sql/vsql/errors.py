@@ -19,7 +19,9 @@ class ParseError(VsqlError):
 
 
 class MissingVar(VsqlError):
-    pass
+    """未绑定变量。strict 渲染（SYNTAX §3.1）下 `E_VAR_UNDEFINED`——码名对齐
+    SYNTAX §3.1 正文（§6 码表暂缺该行，见计划 §9-D10）；异常类名沿用 Clip/HANDOFF。"""
+    code = "E_VAR_UNDEFINED"
 
 
 class CheckFailed(VsqlError):

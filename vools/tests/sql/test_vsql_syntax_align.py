@@ -110,3 +110,10 @@ class TestG1TwoPhaseRender(object):
         rt = Runtime(run_date="20261203")
         assert rt.render("'{{run_date}}'", {"run_date": "20261203"},
                          mode="strict") == "'{run_date}'"
+
+    def test_strict_unbound_code_is_e_var_undefined(self):
+        # 码名对齐 SYNTAX §3.1（类名沿用 Clip/HANDOFF 的 MissingVar）
+        from vools.sql.vsql.errors import MissingVar
+        with pytest.raises(MissingVar) as ei:
+            Runtime().render("'${X}'", {}, mode="strict")
+        assert ei.value.code == "E_VAR_UNDEFINED"
