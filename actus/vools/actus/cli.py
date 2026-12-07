@@ -466,8 +466,10 @@ def _build_parser():
     p_pack.add_argument('--name', help='包名（默认 = 目录名）')
 
     # install 子命令
-    p_install = sub.add_parser('install', help='从 Git 仓库安装动作')
-    p_install.add_argument('url', help='Git 仓库 URL（如 git@github.com:user/repo.git）')
+    p_install = sub.add_parser('install', help='从 Git 仓库或 .actuspack 包安装动作')
+    p_install.add_argument('url', nargs='?', default=None,
+                           help='Git 仓库 URL（与 --pack 二选一）')
+    p_install.add_argument('--pack', help='.actuspack 产物路径（R117 W3：与 url 二选一）')
     p_install.add_argument('--branch', default='main', help='分支名（默认 main）')
     p_install.add_argument('--tag', help='标签名')
     p_install.add_argument('--commit', help='commit hash')
@@ -2427,7 +2429,36 @@ def _cmd_pack(args) -> int:
 
 
 def _cmd_install(args) -> int:
-    """install 子命令：从 Git 仓库安装动作。"""
+    """install 子命令：从 Git 仓库或 .actuspack 包安装动作。"""
+    if getattr(args, 'pack', None) and getattr(args, 'url', None):
+        print('❌ --pack 与 <url> 二选一，不要同时给')
+        return 2
+    if getattr(args, 'pack', None):
+        from vools.actus.installer import ActionInstaller
+
+        kwargs = {'scope': args.scope}
+        if args.dir:
+            kwargs['install_dir'] = args.dir
+        if getattr(args, 'overwrite_config', False):
+            kwargs['overwrite_config'] = True
+        result = ActionInstaller(**kwargs).install_from_pack(args.pack)
+        if result.get('status') == 'ok':
+            print('✅ 安装成功: %s' % (result.get('name'),))
+            print('   路径: %s' % (result.get('path'),))
+            print('   包来源: %s' % (result.get('pack_path'),))
+            print('   动作数: %d' % (result.get('action_count', 0),))
+            for aid in result.get('actions', []):
+                print('   - %s' % (aid,))
+            if result.get('config_preserved'):
+                print('   已保留用户配置: %s' % (', '.join(result['config_preserved']),))
+            return 0
+        print('❌ 安装失败: %s' % (result.get('message', '未知错误'),))
+        return 1
+
+    if not getattr(args, 'url', None):
+        print('❌ 用法: install 需要 <url>（Git 仓库）或 --pack <file>（.actuspack 包）之一')
+        return 2
+
     from vools.actus.installer import ActionInstaller
 
     kwargs = {'repo_url': args.url}

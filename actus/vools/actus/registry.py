@@ -2108,13 +2108,24 @@ class ActionRegistry:
             r'```json\s*#!cfg\s*\n(.*?)\n```',
             content, re.DOTALL
         )
-        if not cfg_match:
-            return None
-
-        try:
-            cfg = json.loads(cfg_match.group(1))
-        except json.JSONDecodeError:
-            return None
+        cfg = None
+        if cfg_match:
+            try:
+                cfg = json.loads(cfg_match.group(1))
+            except json.JSONDecodeError:
+                return None
+        else:
+            # 双格式补账（R117 W3）：`.actus.schema.md`（YAML front-matter 形态，
+            # docs/03 §2 形式 B）没有 #!cfg JSON 块——此前在此静默 return None，
+            # 导致 YAML 动作在 registry/search/publish/install 清单全家不可见。
+            # 走 model 的完整解析链（按「后缀优先 + 内容兜底」选格式），解析
+            # 失败仍 return None（坏文件不硬造条目）。
+            try:
+                from vools.actus.model import parse_cfg_from_file
+                action = parse_cfg_from_file(fpath)
+                cfg = dict(action.meta or {})
+            except Exception:
+                return None
 
         # 必需字段
         action_id = cfg.get("id", "")

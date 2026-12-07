@@ -8,6 +8,32 @@
 
 ## [Unreleased]
 
+### ✅ 2026-12-07：R117 W3 — install 吃包落地（install_from_pack + registry 双格式补账）
+
+- **install_from_pack**（installer.py，与 Git 形态 install 并列）：先体检后安装
+  （inspect_pack 完整性对账，篡改包拦截且 target 零落盘，ActionError 转
+  error dict 形态）→ 解包 staging → **可见性门禁前置**（internal 拒绝零落盘，
+  与 git 形态同哲学）→ staging 落盘 md5 **二次对账**（零漂移双防线）→
+  越界两层防护 → 配置快照/还原（用户手改 .actus.scope 保留）→ 清单记录
+  （record_url = 包来源 remote，无 remote 用包路径）。
+- **布局对齐**：包根 = 动作根，安装统一映射 `target_dir/actions/`——与 git
+  形态（`<repo>/actions/`）一致。此前摊平在 target 根导致清单 actions 恒空
+  （build_from_directory 只扫 actions/ 子目录，实测抓到）。
+- **registry 双格式补账**（`_parse_action_file`）：`.actus.schema.md`
+  （YAML front-matter 形态）此前无 `#!cfg` JSON 块即静默 return None——
+  YAML 动作在 registry/search/publish/install 清单全家不可见（既有缺口）。
+  现走 model 完整解析链（旧格式行为不变，坏文件仍不硬造条目）。
+  回归实测：registry/publish/search 全家 459 passed；P95 性能基准连跑
+  3 次通过（全量回归期间那次红定性为负载噪声，基线对照无差异）。
+- **已知边界留档**：uninstall 按 url 推导安装名对 pack 路径形态不一致
+  （`_url_to_install_name(pack 路径)` 带 .actuspack 后缀 ≠ 安装名
+  manifest['name']）——pack 装的包用 `uninstall --name <name>` 回收
+  （清单按 local_path 命中，url 推导一致性留待后续轮）。
+- CLI：`install --pack <file>`（与 `<url>` 二选一，同给报用法错误 rc=2）。
+- 契约测试 4/4（`tests/test_install_pack_contracts_r117.py`）：全链
+  （install → 索引可见 → 清单可查 → uninstall 零残留）+ 篡改包拦截 +
+  门禁前置零落盘 + 用户配置保护。
+
 ### ✅ 2026-12-07：R117 W2 — inspect 命令落地（包/目录体检报告）
 
 - 新模块 `vools/actus/inspect.py`：双输入（`.actuspack` 产物 / 动作目录），

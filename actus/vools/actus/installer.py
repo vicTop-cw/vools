@@ -5,17 +5,20 @@
 可见性控制。
 """
 
+import hashlib
 import json
 import os
 import re
 import shutil
 import stat
 import time
+import zipfile
 from typing import Optional, Tuple, List
 
 from . import registry as registry_mod
 from ._proc import run_cmd_safe
 from .constants import is_action_file
+from .errors import ActionError
 
 # 安装目录里由**用户/前一次安装**留下的配置文件。重装会 rmtree 整个目标目录，
 # 所以这两个文件必须在删除前快照、复制后还原 —— 否则用户手改的 scope/可见性
@@ -293,6 +296,125 @@ class ActionInstaller:
             "config_preserved": restored_configs,
             "scope_written": scope_written,
         }
+
+    def install_from_pack(self, pack_path: str, scope: str = None,
+                          overwrite_config: bool = False) -> dict:
+        """从 `.actuspack` 产物安装动作（R117 W3：与 Git 形态 install 并列）。
+
+        链路（沿用 install 的全部防护手势）：
+        1. **先体检后安装**（§0 不靠信我）：inspect_pack 的 md5 完整性对账，
+           篡改包在此拦截；
+        2. 解包到临时 staging → **可见性门禁前置**（与 git 形态同哲学：
+           装完再判等于"先落盘再拒绝"）；
+        3. staging 解包后按 manifest **二次 md5 对账**（落盘忠实性双防线）；
+        4. 越界两层防护（basename 化 + _inside_install_dir）；
+        5. 配置快照/还原（默认保留用户手改的 .actus.scope/.actus.visibility）；
+        6. 清单记录沿用 record_installation（url = 包来源 remote，无 remote
+           则用包文件绝对路径——uninstall 可按同键回收）。
+
+        返回: {'status': 'ok', 'name', 'path', 'actions', 'action_count',
+               'pack_path', 'source', 'config_preserved', 'scope_written',
+               'overwrite'}
+        """
+        import shutil
+        import tempfile
+
+        from .inspect import inspect_pack
+
+        # 1) 先体检后安装（md5 完整性对账在 inspect_pack 内）
+        # inspect 的 ActionError（篡改包/非法包）转成 error dict 形态——
+        # 与 install 的错误返回形态对齐，调用方不用接异常。
+        try:
+            report = inspect_pack(pack_path)
+        except ActionError as e:
+            return {"status": "error", "code": e.code, "message": e.message,
+                    "details": e.details}
+        # manifest.json 直接读包取（来源追溯/包名/文件清单的真源）
+        with zipfile.ZipFile(pack_path) as _zf:
+            pack_manifest = json.loads(_zf.read('manifest.json').decode('utf-8'))
+        src = pack_manifest.get('source') or {}
+        install_name = os.path.basename(
+            str(pack_manifest.get('name') or 'pack').replace('\\', '/').rstrip('/')) or 'pack'
+
+        # 4) 越界两层防护（与 install 同款）
+        if not self._inside_install_dir(install_name):
+            return {"status": "error",
+                    "message": f"安装名会越出安装目录，已拒绝: {install_name}"}
+        target_dir = os.path.join(self._install_dir, install_name)
+        overwrite = os.path.isdir(target_dir)
+
+        # 2) 解包到 staging + 门禁前置
+        staging = tempfile.mkdtemp(prefix="actus_pack_install_")
+        try:
+            with zipfile.ZipFile(pack_path) as zf:
+                for f in (pack_manifest.get('files') or []):
+                    zf.extract('files/' + f['path'], staging)
+                    # zip 内固定 files/ 前缀 → 还原成 staging/<rel>
+                    extracted = os.path.join(staging, 'files', f['path'])
+                    final = os.path.join(staging, f['path'])
+                    os.makedirs(os.path.dirname(final) or staging, exist_ok=True)
+                    os.replace(extracted, final)
+
+            # 3) 落盘忠实性二次对账（零漂移双防线）
+            for f in (pack_manifest.get('files') or []):
+                fp = os.path.join(staging, f['path'])
+                if not os.path.isfile(fp):
+                    return {"status": "error",
+                            "message": f"解包缺文件: {f['path']}"}
+                h = hashlib.md5()
+                with open(fp, 'rb') as fh:
+                    for chunk in iter(lambda: fh.read(65536), b''):
+                        h.update(chunk)
+                if h.hexdigest() != f.get('md5'):
+                    return {"status": "error",
+                            "message": f"解包后 md5 与 manifest 不一致: {f['path']}"}
+
+            gate = self.enforce_visibility_gate(staging, src.get('remote') or pack_path)
+            if gate.get('status') != 'ok':
+                return gate
+
+            # 5) 配置快照 → 换装 → 还原（与 install 同款手势）
+            # 布局对齐：**包根 = 动作根**，统一映射到 target_dir/actions/——
+            # 与 git 形态（<repo>/actions/）完全一致，record_installation 的
+            # load_from_repo（只扫 actions/ 子目录）与后续索引才能看见动作。
+            # 此前直接摊平在 target 根，清单 actions 恒空（build_from_directory
+            # 只扫 <repo>/actions/，实测 R117 W3 抓到）。
+            saved_configs = {} if overwrite_config else _snapshot_user_configs(target_dir)
+            if os.path.exists(target_dir):
+                _rmtree_force(target_dir)
+            shutil.copytree(staging, os.path.join(target_dir, "actions"))
+            restored_configs = _restore_user_configs(target_dir, saved_configs)
+
+            # 6) 清单记录（url 主键：git 来源用 remote，否则用包文件路径）
+            record_url = src.get('remote') or os.path.abspath(pack_path)
+            reg = registry_mod.ActionRegistry(cache_dir=self._cache_dir)
+            reg.record_installation(record_url, target_dir,
+                                    branch='pack',
+                                    commit=src.get('commit'))
+
+            scope_written = False
+            if scope:
+                scope_written = self._write_scope_config(
+                    target_dir, scope, overwrite=overwrite_config)
+
+            # 动作清单从报告取（已解析过）
+            actions = [a.get('id') for a in (report.get('actions') or [])
+                       if a.get('id')]
+            return {
+                "status": "ok",
+                "name": install_name,
+                "path": target_dir,
+                "pack_path": os.path.abspath(pack_path),
+                "record_url": record_url,
+                "source": src,
+                "actions": actions,
+                "action_count": len(actions),
+                "config_preserved": restored_configs,
+                "scope_written": scope_written,
+                "overwrite": overwrite,
+            }
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
 
     def _inside_install_dir(self, install_name: str) -> bool:
         """安装名解析后必须**严格落在** install_dir 之内。
