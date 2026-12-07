@@ -8,6 +8,22 @@
 
 ## [Unreleased]
 
+### ✅ 2026-12-07：R117 W4 — 三轮干净环境验收 3/3 ALL_GREEN，阶段 2 本地技术验收半场收官
+
+- **三轮全链路**（pack→inspect→install→run）：每轮独立临时根
+  （ACTUS_REPO_ROOT/META/VAULT2/INSTALLED_DIR 全隔离），轮 1/3 走
+  WindowsApps Python 3.13.14、轮 2 走 Programs\Python\Python313 第二解释器；
+  run 断言装好的动作经三层动作根发现 + 沙箱执行 words=9 精确命中 +
+  轮次参数回传正确。**3/3 ALL_GREEN**。
+- **验收抓到 CLI 接线 bug**：`_cmd_install` pack 分支把 `scope` 塞进
+  `ActionInstaller.__init__`（构造无此参数）——W3 单元测试直接调方法层
+  没走到这条接线，CLI 全链路验收的关卡价值实证。已修（scope 改传
+  `install_from_pack` 方法参数），修复后三轮全绿。
+- 验收报告：`analysis/R117_W4_ACCEPTANCE.md`（验收矩阵 + 回执路径 +
+  W1~W4 状态表）；R117 PLAN 头部标注收官。
+- **R117 收官判定**：阶段 2 本地技术验收半场 W1~W4 全过 ✅；
+  团队反馈半场（外部依赖）移交 owner 安排真人试用。
+
 ### ✅ 2026-12-07：R117 W3 — install 吃包落地（install_from_pack + registry 双格式补账）
 
 - **install_from_pack**（installer.py，与 Git 形态 install 并列）：先体检后安装

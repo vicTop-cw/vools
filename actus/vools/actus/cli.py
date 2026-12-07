@@ -2436,12 +2436,15 @@ def _cmd_install(args) -> int:
     if getattr(args, 'pack', None):
         from vools.actus.installer import ActionInstaller
 
-        kwargs = {'scope': args.scope}
+        kwargs = {}
         if args.dir:
             kwargs['install_dir'] = args.dir
         if getattr(args, 'overwrite_config', False):
             kwargs['overwrite_config'] = True
-        result = ActionInstaller(**kwargs).install_from_pack(args.pack)
+        # scope 是 install_from_pack 的方法参数，不是 ActionInstaller 构造参数
+        # （W4 验收实测抓到：塞进构造会炸 __init__ unexpected keyword 'scope'）
+        result = ActionInstaller(**kwargs).install_from_pack(args.pack,
+                                                             scope=args.scope)
         if result.get('status') == 'ok':
             print('✅ 安装成功: %s' % (result.get('name'),))
             print('   路径: %s' % (result.get('path'),))
