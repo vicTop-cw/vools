@@ -8,6 +8,26 @@
 
 ## [Unreleased]
 
+### ✅ 2026-12-07：R117 W2 — inspect 命令落地（包/目录体检报告）
+
+- 新模块 `vools/actus/inspect.py`：双输入（`.actuspack` 产物 / 动作目录），
+  逐动作解析 cfg 元数据（**临时目录 + 保留原 rel 文件名** 走
+  `parse_cfg_from_file` 完整解析链——`.actus.schema.md` 后缀决定 YAML 分支，
+  不自造第二套解析），报告字段：trust/permissions/platform（YAML 单值形态
+  归一为列表）/args/secrets/**languages（成本提示）**/md5 完整性。
+- **安全红线**：secrets 只呈现 `{'env': 名字}` 声明形态，provider/note 等
+  非名字字段不透传、凭据值零读取零展示——契约测试埋假凭据值锁定泄漏即红。
+- **完整性对账**：包内文件逐个与 manifest md5 对账，不一致 → `action_invalid`
+  拒绝体检（§0「不靠信我」分发前拦截）。
+- CLI：`actus inspect <target> [--json]`（.actuspack/目录双 target）。
+- 契约测试 6/6（`tests/test_inspect_contracts_r117.py`）：全链摘要一致 +
+  secrets 零值泄漏锚 + 目录/包同构 + 完整性破坏拒绝 + 反例 + 人类可读渲染。
+- 端到端实测：inspect 兄弟仓 demo 包 → 8 动作 trust/kind/perms/platform
+  如实呈现 + `--json` 机器可读。
+- 坑位留档：YAML front-matter 的 `platform: desktop` 是字符串形态（报告层
+  归一列表）；`#!cfg` JSON 块只有 `args` 合并进 meta——**secrets 声明必须
+  写在 YAML front-matter**（旧格式 `.actus.md` 整块 JSON 即 meta，形态不同）。
+
 ### ✅ 2026-12-07：R117 W1 — pack 命令落地（.actuspack 分发包）
 
 - 新模块 `vools/actus/pack.py`（标准库 zipfile，py3.8 兼容零新依赖）：

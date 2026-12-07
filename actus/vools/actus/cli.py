@@ -453,6 +453,12 @@ def _build_parser():
     p_registry_info = registry_sub.add_parser('info', help='查看注册表信息')
     p_registry_info.add_argument('--index', help='索引文件路径')
 
+    # inspect 子命令（R117 W2：包/目录体检报告）
+    p_inspect = sub.add_parser('inspect', help='体检 .actuspack 包或动作目录（信任/权限/成本提示）')
+    p_inspect.add_argument('target', help='.actuspack 产物路径或动作目录')
+    p_inspect.add_argument('--json', dest='json_output', action='store_true',
+                           help='机器可读 JSON 输出')
+
     # pack 子命令（R117 W1：阶段 2 可信任分发）
     p_pack = sub.add_parser('pack', help='把动作目录打包为 .actuspack 分发包')
     p_pack.add_argument('dir', help='动作源目录（递归收集全部文件）')
@@ -1143,6 +1149,9 @@ def _dispatch(args) -> int:
 
     if args.command == 'visibility':
         return _cmd_visibility(args)
+
+    if args.command == 'inspect':
+        return _cmd_inspect(args)
 
     if args.command == 'pack':
         return _cmd_pack(args)
@@ -2354,6 +2363,36 @@ def _cmd_registry(args) -> int:
     else:
         print('请指定子命令: build / validate / info')
         return 1
+
+
+def _cmd_inspect(args) -> int:
+    """inspect 子命令：包/目录体检报告（R117 W2）。"""
+    import json as _json
+    from vools.actus.errors import ActionError
+    from vools.actus.inspect import inspect_dir, inspect_pack, render_report
+
+    target = args.target
+    try:
+        if target.endswith('.actuspack'):
+            report = inspect_pack(target)
+        elif os.path.isdir(target):
+            report = inspect_dir(target)
+        else:
+            raise ActionError('param_invalid',
+                              '体检目标必须是 .actuspack 产物或动作目录: %r' % (target,))
+    except ActionError as e:
+        if args.json_output:
+            print(_json.dumps({'status': 'failed', 'error': e.to_payload()},
+                              ensure_ascii=False, indent=2))
+        else:
+            print('❌ 体检失败: %s' % (e.message,))
+        return 1
+
+    if args.json_output:
+        print(_json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        print(render_report(report))
+    return 0
 
 
 def _cmd_pack(args) -> int:
