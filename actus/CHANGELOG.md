@@ -8,6 +8,21 @@
 
 ## [Unreleased]
 
+### ✅ 2026-12-07：R117 W1 — pack 命令落地（.actuspack 分发包）
+
+- 新模块 `vools/actus/pack.py`（标准库 zipfile，py3.8 兼容零新依赖）：
+  递归收集源目录**全部文件**（动作 + 伴生 .sig 等，零漂移口径），
+  复用 `scan_actions` 解析动作元数据（不自造第二套解析），生成
+  manifest.json（动作清单 id/version/trust/kind + 全文件 md5 + **来源追溯**
+  git remote + commit，探测失败降级 dir 形态如实缺省不炸）。
+- CLI：`actus pack <dir> [--output] [--name]`（param_invalid 走 ❌ + rc=1，
+  覆盖写出如实标注 ⚠️）。
+- 契约测试 6/6（`tests/test_pack_contracts_r117.py`）：零漂移逐文件 md5
+  比对 + zip 内字节级对齐 + 布局（manifest 根 / files/ 前缀）+ 空目录与
+  缺目录 param_invalid 反例 + overwrite 如实标注 + git 追溯 40 位 hex。
+- 端到端实测：pack 兄弟仓 demo 目录 → 8 动作 / 14 文件，来源追溯命中
+  `git@atomgit.com:VictorTop/actus.git @ af32fdd4…`。
+
 ### ✅ 2026-12-07：阶段 1 满窗收官（全部出口条件达成）
 
 - **三锚定案**：2026-11-23 / 12-02 / **12-07** 三次复验逐项一致——121 entries /

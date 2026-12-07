@@ -453,6 +453,12 @@ def _build_parser():
     p_registry_info = registry_sub.add_parser('info', help='查看注册表信息')
     p_registry_info.add_argument('--index', help='索引文件路径')
 
+    # pack 子命令（R117 W1：阶段 2 可信任分发）
+    p_pack = sub.add_parser('pack', help='把动作目录打包为 .actuspack 分发包')
+    p_pack.add_argument('dir', help='动作源目录（递归收集全部文件）')
+    p_pack.add_argument('--output', help='产物路径（默认 = 父目录下 <目录名>.actuspack）')
+    p_pack.add_argument('--name', help='包名（默认 = 目录名）')
+
     # install 子命令
     p_install = sub.add_parser('install', help='从 Git 仓库安装动作')
     p_install.add_argument('url', help='Git 仓库 URL（如 git@github.com:user/repo.git）')
@@ -1137,6 +1143,9 @@ def _dispatch(args) -> int:
 
     if args.command == 'visibility':
         return _cmd_visibility(args)
+
+    if args.command == 'pack':
+        return _cmd_pack(args)
 
     if args.command == 'install':
         return _cmd_install(args)
@@ -2345,6 +2354,37 @@ def _cmd_registry(args) -> int:
     else:
         print('请指定子命令: build / validate / info')
         return 1
+
+
+def _cmd_pack(args) -> int:
+    """pack 子命令：把动作目录打包为 .actuspack 分发包（R117 W1）。"""
+    from vools.actus.errors import ActionError
+    from vools.actus.pack import pack_actions
+
+    try:
+        result = pack_actions(args.dir, output=args.output, name=args.name)
+    except ActionError as e:
+        print('❌ 打包失败: %s' % (e.message,))
+        return 1
+
+    m = result.get('manifest') or {}
+    src = m.get('source') or {}
+    print('✅ 打包成功: %s' % (result.get('pack_path'),))
+    print('   动作数: %d / 文件数: %d' % (result.get('action_count', 0),
+                                          result.get('file_count', 0)))
+    if src.get('type') == 'git':
+        print('   来源: git %s @ %s' % (src.get('remote') or '(无 remote)',
+                                        (src.get('commit') or '')[:12]))
+    else:
+        print('   来源: 目录 %s（非 git 仓，无 commit 追溯）' % (src.get('path'),))
+    for a in (m.get('actions') or [])[:10]:
+        print('   - %s (%s/%s)' % (a.get('id'), a.get('trust'), a.get('kind')))
+    remaining = (m.get('action_count') or 0) - min(10, m.get('action_count') or 0)
+    if remaining > 0:
+        print('   ... 还有 %d 个动作' % (remaining,))
+    if result.get('overwrite'):
+        print('   ⚠️ 产物已存在，本次为覆盖写出')
+    return 0
 
 
 def _cmd_install(args) -> int:
