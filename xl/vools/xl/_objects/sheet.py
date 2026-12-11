@@ -884,6 +884,71 @@ class Sheet:
         return (self.first_row, self.first_col, self.last_row,
                 self.last_col)
 
+    def write_cell(self, row: int, col: int, value, fmt: Format = None) -> bool:
+        """通用写单元格——按 Python 类型自动分发（写侧对称 read_cell）。
+
+        分发规则：
+        - None → 空白
+        - bool → 布尔
+        - int / float → 数字
+        - datetime.datetime / datetime.date → 自动 date_pack 成数字
+        - str → 字符串
+        """
+        import datetime as _dt
+        if value is None:
+            return self.write_blank(row, col, fmt)
+        if isinstance(value, bool):
+            return self.write_bool(row, col, value, fmt)
+        if isinstance(value, _dt.datetime):
+            serial = self.book.date_pack(value.year, value.month, value.day,
+                                         value.hour, value.minute, value.second)
+            return self.write_num(row, col, serial, fmt)
+        if isinstance(value, _dt.date):
+            serial = self.book.date_pack(value.year, value.month, value.day)
+            return self.write_num(row, col, serial, fmt)
+        if isinstance(value, (int, float)):
+            return self.write_num(row, col, value, fmt)
+        if isinstance(value, str):
+            return self.write_str(row, col, value, fmt)
+        raise TypeError("不支持的写入类型: %r（%s）" % (value, type(value)))
+
+    def append_rows(self, data, start_row: int = None,
+                    start_col: int = 0, fmt: Format = None):
+        """追加多行数据——AI 最高频操作："往表里加数据"。
+
+        start_row 缺省 = 已用区域末尾之后一行（exclusive 语义正好是下一行）；
+        空表则从 0 开始。返回写入的行数。
+        """
+        import datetime as _dt
+        rows = list(data)
+        if not rows:
+            return 0
+        # exclusive 语义：last_row 就是"下一行"（空表 last_row=0 → 从 0 开始）
+        r = self.last_row if start_row is None else start_row
+        for row_values in rows:
+            for offset, value in enumerate(row_values):
+                self.write_cell(r, start_col + offset, value, fmt)
+            r += 1
+        return len(rows)
+
+    def find(self, value, first_row: int = None, last_row: int = None,
+             first_col: int = None, last_col: int = None):
+        """在已用区域（或指定区域）查找值——返回 (row, col) 或 None。
+
+        浮点数与整数按数值相等比较（42 与 42.0 互认）；字符串严格相等。
+        """
+        fr = self.first_row if first_row is None else first_row
+        fc = self.first_col if first_col is None else first_col
+        lr = self.last_row if last_row is None else last_row
+        lc = self.last_col if last_col is None else last_col
+        if fr > lr or fc > lc:
+            return None
+        for r in range(fr, lr):
+            for c in range(fc, lc):
+                if self.read_cell(r, c) == value:
+                    return (r, c)
+        return None
+
     def show(self, title=None, has_header=True, modal=True):
         """在控制台显示当前工作表
 

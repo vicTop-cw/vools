@@ -116,3 +116,90 @@ def test_iter_rows_and_dimensions(book):
 
     fr, fc, lr, lc = sheet.dimensions
     assert (fr, fc) <= (1, 0) and (lr, lc) >= (2, 1)
+
+
+# ---------------------------------------------------------------------------
+# R118 二批：write_cell / append_rows / find / copy_sheet / quick_format
+# ---------------------------------------------------------------------------
+
+def test_write_cell_dispatch(book):
+    """write_cell 按 Python 类型自动分发（写侧对称 read_cell）。"""
+    import datetime as _dt
+    sheet = book["Alpha"]
+    sheet.write_cell(1, 0, "text")
+    sheet.write_cell(2, 0, 42.5)
+    sheet.write_cell(3, 0, True)
+    sheet.write_cell(4, 0, None)
+    sheet.write_cell(5, 0, _dt.datetime(2026, 12, 11, 8, 30))
+
+    assert sheet.read_cell(1, 0) == "text"
+    assert sheet.read_cell(2, 0) == 42.5
+    assert sheet.read_cell(3, 0) is True
+    assert sheet.read_cell(4, 0) is None
+    # datetime 落盘后经 read_cell 再读：is_date → datetime
+    value = sheet.read_cell(5, 0)
+    if sheet.is_date(5, 0):
+        assert (value.year, value.month, value.day) == (2026, 12, 11)
+    else:
+        assert isinstance(value, float)
+
+
+def test_write_cell_bad_type_raises(book):
+    with pytest.raises(TypeError):
+        book["Alpha"].write_cell(0, 0, {"bad": "type"})
+
+
+def test_append_rows_to_existing(book):
+    """追加到已有表：从 exclusive last_row 续写。"""
+    sheet = book["Alpha"]
+    sheet.write_str(0, 0, "name")
+    sheet.write_str(1, 0, "a")
+    n = sheet.append_rows([["b"], ["c"]])
+    assert n == 2
+    assert sheet.read_str(2, 0) == "b"
+    assert sheet.read_str(3, 0) == "c"
+
+
+def test_append_rows_to_empty_sheet(book):
+    """空表追加：从 0 开始。"""
+    sheet = book["Beta"]
+    sheet.append_rows([["h1", "h2"], [1, 2], ["x", "y"]])
+    assert sheet.read_str(0, 0) == "h1"
+    assert sheet.read_num(1, 1) == 2.0
+    assert sheet.read_str(2, 1) == "y"
+
+
+def test_find_value(book):
+    """find 值定位：找到回 (row, col)、找不到回 None、数值跨 int/float。"""
+    sheet = book["Alpha"]
+    sheet.write_str(2, 3, "needle")
+    sheet.write_num(4, 1, 42.5)
+    assert sheet.find("needle") == (2, 3)
+    assert sheet.find(42.5) == (4, 1)
+    assert sheet.find(42) is None, "42 与 42.5 数值不等，精确匹配找不到是对的"
+    assert sheet.find("haystack") is None
+
+
+def test_copy_sheet_values(book):
+    """copy_sheet：值级复制（样式不复制，如实文档），重名自动序号。"""
+    sheet = book["Alpha"]
+    sheet.write_str(0, 0, "hello")
+    sheet.write_num(1, 1, 7)
+
+    copied = book.copy_sheet(0)
+    assert copied.name == "Alpha_copy"
+    assert copied.read_cell(0, 0) == "hello"
+    assert copied.read_cell(1, 1) == 7.0
+    assert len(book) == 3
+
+    copied2 = book.copy_sheet(0)
+    assert copied2.name == "Alpha_copy_2", "重名自动加序号"
+
+
+def test_quick_format_bold_header(book):
+    """quick_format 工厂：加粗表头一步到位。"""
+    fmt = book.quick_format(bold=True)
+    sheet = book["Alpha"]
+    sheet.write_cell(0, 0, "HEADER", fmt=fmt)
+    cell_fmt = sheet.cell_format(0, 0)
+    assert cell_fmt.font.bold is True

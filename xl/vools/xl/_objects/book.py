@@ -215,6 +215,67 @@ class Book:
                 return i
         return -1
 
+    def copy_sheet(self, src_index: int, name: str = None) -> Sheet:
+        """复制工作表（值级——**样式不复制**，libxl.dll 无跨表复制导出，
+        Python 组合实现）。
+
+        name 缺省 = 源名 + "_copy"；重名自动加序号后缀。
+        """
+        src = self.get_sheet(src_index)
+        base = name or ("%s_copy" % src.name)
+        taken = set(self.sheet_names)
+        new_name = base
+        n = 2
+        while new_name in taken:
+            new_name = "%s_%d" % (base, n)
+            n += 1
+        dst = self.add_sheet(new_name)
+        fr, fc, lr, lc = src.dimensions
+        if fr > lr or fc > lc:
+            return dst
+        for r in range(fr, lr):
+            for c in range(fc, lc):
+                value = src.read_cell(r, c)
+                if value is not None:
+                    dst.write_cell(r, c, value)
+        return dst
+
+    def quick_format(self, bold: bool = None, italic: bool = None,
+                     font_name: str = None, font_size: int = None,
+                     font_color: int = None, num_format: str = None,
+                     wrap: bool = None, align_h: int = None) -> Format:
+        """快捷格式工厂——AI 一步造 Format（如加粗表头），不用手拼 Font/Format 链。
+
+        Args:
+            bold/italic/font_name/font_size/font_color: 字体面
+            num_format: 数字格式串（如 "0.00"、"yyyy-mm-dd"，内部 add_custom_num_format）
+            wrap: 自动换行
+            align_h: 水平对齐（libxl ALIGNH_* 常量）
+
+        Returns:
+            Format 对象（可直接传 write_*/write_cell 的 fmt 参数）。
+        """
+        font = self.add_font()
+        if font_name is not None:
+            font.name = font_name
+        if font_size is not None:
+            font.size = font_size
+        if bold is not None:
+            font.bold = bold
+        if italic is not None:
+            font.italic = italic
+        if font_color is not None:
+            font.color = font_color
+        fmt = self.add_format()
+        fmt.font = font
+        if num_format is not None:
+            fmt.num_format = self.add_custom_num_format(num_format)
+        if wrap is not None:
+            fmt.wrap = wrap
+        if align_h is not None:
+            fmt.align_h = align_h
+        return fmt
+
     def del_sheet(self, index: int) -> bool:
         """删除工作表
 

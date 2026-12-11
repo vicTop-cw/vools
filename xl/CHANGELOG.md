@@ -12,6 +12,25 @@
 
 ## [Unreleased]
 
+### ✅ 2026-12-11：R118 二批 — AI 高频操作 API（写侧分发/追加/查找/复制/快捷格式）
+
+- **Sheet.write_cell(row, col, value, fmt=None)**：按 Python 类型自动分发
+  （bool 优先于 int 判断；datetime 自动 date_pack 成日期数值）——写侧对称
+  read_cell。
+- **Sheet.append_rows(data, start_row=None, start_col=0)**：追加多行——
+  start_row 缺省 = exclusive last_row（正好是"下一行"，空表从 0 开始）。
+- **Sheet.find(value)**：已用区域值定位 → (row, col) 或 None（精确匹配，
+  42 与 42.5 数值不等找不到是正确行为）。
+- **Book.copy_sheet(src_index, name=None)**：值级复制（**样式不复制**——
+  libxl.dll 探针实证无 CopySheet/AddSheetFromSrc 导出符号，Python 组合实现；
+  重名自动序号后缀）。
+- **Book.quick_format(bold/italic/font_name/font_size/font_color/num_format/
+  wrap/align_h)**：快捷格式工厂——AI 一步造 Format（加粗表头）。
+- README 新增 **🤖 AI/Agent 使用指引**段（枚举/读写/追加/查找/复制/格式
+  推荐写法）——产品定位：AI 操作 Excel 的首选工具。
+- 契约测试新增 7 个（test_xl_pythonic.py 19 passed）；xl 全家 **61 passed**
+  零回归。
+
 ### ✅ 2026-12-11：pythonic 便捷层（R118）——对照 openpyxl/xlwings 常用面补齐
 
 - **Book 新增**：`sheet_names`（property，"有哪些 sheets、都叫什么"一步到位）、
