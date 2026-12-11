@@ -1,5 +1,6 @@
-"""Book 类 - 工作簿封装"""
+﻿"""Book 类 - 工作簿封装"""
 from ctypes import c_int, c_uint, c_double, c_char_p, c_void_p, byref, POINTER
+from typing import Optional
 
 from .._core.api import get_libxl_dll, _encode_str, _decode_str, BookHandle
 from .sheet import Sheet
@@ -160,6 +161,59 @@ class Book:
     def sheet_count(self) -> int:
         """工作表数量"""
         return self._dll.xlBookSheetCountA(self._handle)
+
+    # ── pythonic 便捷层（R118：对照 openpyxl/xlwings 常用面补齐）──
+
+    @property
+    def sheet_names(self) -> list:
+        """工作表名列表（按索引序）——"有哪些 sheets、都叫什么"一步到位。"""
+        return [self.get_sheet(i).name for i in range(self.sheet_count)]
+
+    def get_sheet_by_name(self, name: str) -> Optional['Sheet']:
+        """按名字取工作表；不存在返回 None（可用 sheet_names() 先查）。"""
+        for i in range(self.sheet_count):
+            s = self.get_sheet(i)
+            if s.name == name:
+                return s
+        return None
+
+    def __getitem__(self, key):
+        """`book[0]`（按索引）或 `book["Sheet1"]`（按名字）——越界/缺名给明确报错。"""
+        if isinstance(key, str):
+            s = self.get_sheet_by_name(key)
+            if s is None:
+                raise KeyError("工作表 %r 不存在（现有: %s）"
+                               % (key, self.sheet_names))
+            return s
+        if isinstance(key, int):
+            if not 0 <= key < self.sheet_count:
+                raise IndexError("工作表索引越界: %r（共 %d 个，0-based）"
+                                 % (key, self.sheet_count))
+            return self.get_sheet(key)
+        raise TypeError("键必须是 int（索引）或 str（表名），实得 %r" % (type(key),))
+
+    def __len__(self) -> int:
+        return self.sheet_count
+
+    def __iter__(self):
+        for i in range(self.sheet_count):
+            yield self.get_sheet(i)
+
+    @property
+    def sheets(self) -> list:
+        """全部 Sheet 对象（按索引序）——`book.sheets[2]`。"""
+        return [self.get_sheet(i) for i in range(self.sheet_count)]
+
+    def get_active_sheet(self) -> Sheet:
+        """活动工作表的 Sheet 对象（active_sheet 属性回的是索引）。"""
+        return self.get_sheet(self.active_sheet)
+
+    def index_of(self, name: str) -> int:
+        """按名字查索引；不存在返回 -1。"""
+        for i in range(self.sheet_count):
+            if self.get_sheet(i).name == name:
+                return i
+        return -1
 
     def del_sheet(self, index: int) -> bool:
         """删除工作表

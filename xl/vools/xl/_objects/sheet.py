@@ -1,7 +1,11 @@
-"""Sheet 类 - 工作表封装"""
+﻿"""Sheet 类 - 工作表封装"""
 from ctypes import c_int, c_double, c_void_p, byref, POINTER
 
-from .._core.api import get_libxl_dll, _encode_str, _decode_str, SheetHandle, FormatHandle
+from .._core.api import (
+    get_libxl_dll, _encode_str, _decode_str, SheetHandle, FormatHandle,
+    CELLTYPE_EMPTY, CELLTYPE_NUMBER, CELLTYPE_STRING, CELLTYPE_BOOLEAN,
+    CELLTYPE_BLANK, CELLTYPE_ERROR,
+)
 from .format import Format
 
 
@@ -821,6 +825,64 @@ class Sheet:
         rows = row_last - row_first + 1
         cols = col_last - col_first + 1
         return self.read_matrix(rows, cols, row_first, col_first)
+
+    def read_cell(self, row: int, col: int):
+        """通用读单元格——按 cell_type 自动分发，读出即用。
+
+        分发规则（CELLTYPE）：
+        - NUMBER  → float；**is_date 时自动转 datetime**（book.date_unpack）
+        - STRING  → str
+        - BOOLEAN → bool
+        - ERROR   → int（错误码）
+        - BLANK / EMPTY → None
+
+        公式单元格按 cell_type（= 结果类型）读取；需要公式文本另调 read_formula。
+        """
+        ct = self.cell_type(row, col)
+        if ct == CELLTYPE_NUMBER:
+            value = self.read_num(row, col)
+            if self.is_date(row, col):
+                y, mo, d, h, mi, s, _ms = self.book.date_unpack(value)
+                import datetime as _dt
+                return _dt.datetime(y, mo, d, h, mi, s)
+            return value
+        if ct == CELLTYPE_STRING:
+            return self.read_str(row, col)
+        if ct == CELLTYPE_BOOLEAN:
+            return self.read_bool(row, col)
+        if ct == CELLTYPE_ERROR:
+            return self.read_error(row, col)
+        return None  # EMPTY / BLANK
+
+    def iter_rows(self, first_row: int = None, last_row: int = None,
+                  first_col: int = None, last_col: int = None):
+        """逐行迭代单元格值（自动类型分发，委托 read_cell）。
+
+        边界缺省 = 已用区域（first_row/first_col/last_row/last_col）。
+        **边界语义沿用 libxl：last_row/last_col 为 exclusive（不含）**。
+        用法::
+
+            for row_values in sheet.iter_rows():
+                print(row_values)
+        """
+        fr = self.first_row if first_row is None else first_row
+        fc = self.first_col if first_col is None else first_col
+        lr = self.last_row if last_row is None else last_row
+        lc = self.last_col if last_col is None else last_col
+        if fr > lr or fc > lc:
+            return
+        for r in range(fr, lr):
+            yield [self.read_cell(r, c) for c in range(fc, lc)]
+
+    @property
+    def dimensions(self):
+        """已用区域 (first_row, first_col, last_row, last_col)——openpyxl 惯例。
+
+        **libxl exclusive 语义**：last_row/last_col 为已用区域的**下一行/列**
+        （数据区间 [first, last)）。
+        """
+        return (self.first_row, self.first_col, self.last_row,
+                self.last_col)
 
     def show(self, title=None, has_header=True, modal=True):
         """在控制台显示当前工作表
