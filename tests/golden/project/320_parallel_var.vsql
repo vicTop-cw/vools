@@ -1,0 +1,3 @@
+--@loop i in 1..2 [parallel_work_id="${nope}"]
+SELECT 1;
+--@endloop

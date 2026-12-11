@@ -1,0 +1,4 @@
+--@var {
+DT <- '20240229'
+--}
+SELECT ${run_month+2&31}, ${run_date+1};

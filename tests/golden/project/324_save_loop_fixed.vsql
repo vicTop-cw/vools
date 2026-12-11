@@ -1,0 +1,4 @@
+--@loop i in 1..2
+--@save out/fixed.sql
+SELECT 1;
+--@endloop

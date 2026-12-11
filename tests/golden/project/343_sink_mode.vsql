@@ -1,0 +1,2 @@
+--@sink pg:res mode=fast
+SELECT 1;

@@ -1,0 +1,3 @@
+--@render auto
+--@render none
+SELECT 1;

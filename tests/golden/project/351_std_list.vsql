@@ -1,0 +1,1 @@
+SELECT ${run_days_std>2};

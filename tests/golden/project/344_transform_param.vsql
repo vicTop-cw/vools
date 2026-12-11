@@ -1,0 +1,2 @@
+--@transform col=dt foo=bar
+SELECT 1;

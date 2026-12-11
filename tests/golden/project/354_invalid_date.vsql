@@ -1,0 +1,1 @@
+SELECT ${run_week-1&0};

@@ -1,0 +1,2 @@
+W:1 W_VAR_UNBOUND variable `nope` is not bound by --@var (passes through to executor)
+E:1 E_PARALLEL_VAR parallel_work_id references undefined variable: nope

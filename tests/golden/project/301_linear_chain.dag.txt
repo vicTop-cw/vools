@@ -1,0 +1,3 @@
+a.vsql#1 deps:
+b.vsql#1 deps: a.vsql#1
+c.vsql#1 deps: b.vsql#1

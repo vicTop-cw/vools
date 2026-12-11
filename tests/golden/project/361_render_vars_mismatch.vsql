@@ -1,0 +1,3 @@
+--@render vars=a,c
+--@var a '1'
+SELECT ${a}, ${b};

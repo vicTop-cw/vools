@@ -1,0 +1,1 @@
+E:1 E_DIALECT_UNKNOWN --@dialect must be spark|pg|sqlite|mysql|oracle: duckdb

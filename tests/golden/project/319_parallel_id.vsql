@@ -1,0 +1,6 @@
+--@loop i in 1..2
+SELECT 1;
+--@endloop
+--@loop j in 1..2 [parallel_work_id="w1"]
+SELECT 2;
+--@endloop

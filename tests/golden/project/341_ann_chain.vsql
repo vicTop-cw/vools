@@ -1,0 +1,4 @@
+--@transform py:etl.clean
+--@sink pg:res mode=overwrite
+--@dialect spark
+SELECT 1;

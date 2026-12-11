@@ -1,0 +1,5 @@
+SELECT 1;
+--@after a.vsql#1
+SELECT 2;
+--@after a.vsql#1
+SELECT 3;

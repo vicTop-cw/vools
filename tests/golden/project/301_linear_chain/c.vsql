@@ -1,0 +1,2 @@
+--@after b.vsql
+SELECT 3;

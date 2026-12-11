@@ -1,0 +1,4 @@
+--@var {
+MONS <- 'm1'
+--}
+SELECT ${MONS}, ${run_date-1};

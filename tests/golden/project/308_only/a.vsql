@@ -1,0 +1,8 @@
+SELECT 1;
+--@loop i in 1..2
+SELECT 2;
+--@endloop
+--@sql s3
+SELECT 3;
+--@sql s4
+SELECT 4;

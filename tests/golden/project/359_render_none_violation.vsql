@@ -1,0 +1,3 @@
+--@render none
+--@var a '1'
+SELECT ${a};

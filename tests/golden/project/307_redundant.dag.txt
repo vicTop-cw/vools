@@ -1,0 +1,4 @@
+a.vsql#1 deps:
+a.vsql#2 deps: a.vsql#1
+a.vsql#3 deps: a.vsql#2
+W W_AFTER_REDUNDANT a.vsql#3 edge a.vsql#1 -> a.vsql#3 removed (redundant)

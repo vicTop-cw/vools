@@ -1,0 +1,9 @@
+SELECT 1;
+--@sql s2
+SELECT 2;
+--@sql s3
+SELECT 3;
+--@sql s4
+SELECT 4;
+--@sql s5
+SELECT 5;

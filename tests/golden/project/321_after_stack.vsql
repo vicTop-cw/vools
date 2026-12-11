@@ -1,0 +1,3 @@
+--@after a.vsql
+--@after a.vsql
+SELECT 1;

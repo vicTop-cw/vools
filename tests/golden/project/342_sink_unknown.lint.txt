@@ -1,0 +1,1 @@
+E:1 E_SINK_UNKNOWN --@sink endpoint must be hive|pg|mail|parquet: kafka

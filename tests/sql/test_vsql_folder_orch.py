@@ -1,0 +1,116 @@
+# -*- coding: utf-8 -*-
+"""G8 系列 — 工程级段序 DAG 测试（PLAN_FOLDER_ORCH，2026-12-09 补齐）。
+
+金样：`tests/golden/project/`（复制自 vsql-mbt `tests/golden/project/`，
+零漂移复制——文件计数 84/84 + 逐文件 MD5 一致，2026-12-09 落）。
+
+语义一致性：`.dag.txt` 期望文件是 **vsql-mbt 侧 build 的输出**——本仓
+render_dag_text 与其逐行比对即为「与 vsql-mbt 语义一致的规范化比对」。
+build_project 全链纯内存不落盘，测试直接对金样目录跑（只读）。
+
+契约锚（SYNTAX vsql_syntax.md §113）：range 形态 `--@loop <名> in A..B`
+为 **vsql-mbt 私有扩展，仅 mbt 支持**——本仓 parser fail-closed 报错是
+契约内行为（与 12-03 修的「@loop 行尾参数静默丢弃」同域：宁可报错不可
+静默吞参数）。303/306/308 金样即该形态的报错契约锚。
+"""
+import os
+
+import pytest
+
+from vools.sql.vsql.project import (
+    build_project,
+    dag_to_dict,
+    render_dag_text,
+    scan_project,
+)
+
+GOLDEN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                      "golden", "project")
+
+# 有 .dag.txt 期望且本仓支持的金样（render_dag_text 逐行对齐 vsql-mbt）
+MATCH_GOLDENS = ["301_linear_chain", "305_seg_list", "307_redundant", "315_block"]
+# range @loop 形态金样（SYNTAX §113：vsql-mbt 私有扩展，本仓 fail-closed）
+RANGE_LOOP_GOLDENS = ["303_bare_file", "306_loop_target", "308_only"]
+
+
+def _golden(name):
+    d = os.path.join(GOLDEN, name)
+    assert os.path.isdir(d), "金样缺失: %s" % d
+    return d
+
+
+def _dag_txt(name):
+    p = os.path.join(GOLDEN, name + ".dag.txt")
+    assert os.path.isfile(p), "金样期望缺失: %s" % p
+    with open(p, "r", encoding="utf-8") as f:
+        return f.read().strip()
+
+
+# ---------------------------------------------------------------------------
+# DAG 文本对齐（语义一致性核心验收）
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("name", MATCH_GOLDENS)
+def test_g8_dag_text_matches_mbt_golden(name):
+    """金样 build → render_dag_text 与 vsql-mbt 的 .dag.txt 逐行一致。"""
+    graph = build_project(_golden(name))
+    actual = render_dag_text(graph).strip()
+    assert actual == _dag_txt(name), (
+        "%s 与 vsql-mbt 语义不一致:\nexpected:\n%s\nactual:\n%s"
+        % (name, _dag_txt(name), actual))
+
+
+# ---------------------------------------------------------------------------
+# scan / dict 形态
+# ---------------------------------------------------------------------------
+
+def test_g8_scan_project_finds_files():
+    """scan_project 按路径序发现金样全部 .vsql。"""
+    files = scan_project(_golden("301_linear_chain"))
+    assert [rel for rel, _job in files] == ["a.vsql", "b.vsql", "c.vsql"]
+
+
+def test_g8_dag_to_dict_shape():
+    """dag_to_dict 结构：301 线性链 3 节点（a/b/c 各 #1）。"""
+    graph = build_project(_golden("301_linear_chain"))
+    d = dag_to_dict(graph)
+    nodes = d["nodes"] if isinstance(d, dict) and "nodes" in d else d
+    entries = nodes if isinstance(nodes, list) else list(nodes.values())
+    keys = sorted(n["key"] if isinstance(n, dict) else str(n) for n in entries)
+    assert keys == ["a.vsql#1", "b.vsql#1", "c.vsql#1"], keys
+
+
+def test_g8_dag_line_chain_deps():
+    """301 线性链的直接前驱关系（order 边：同文件段 k → k+1 / 跨文件首段）。"""
+    text = render_dag_text(build_project(_golden("301_linear_chain")))
+    assert "a.vsql#1 deps:" in text
+    assert "b.vsql#1 deps: a.vsql#1" in text
+    assert "c.vsql#1 deps: b.vsql#1" in text
+
+
+# ---------------------------------------------------------------------------
+# range @loop fail-closed 契约锚（SYNTAX §113）
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("name", RANGE_LOOP_GOLDENS)
+def test_g8_range_loop_fails_closed(name):
+    """303/306/308 用 range 形态 @loop（SYNTAX §113 私有扩展）→
+    本仓 fail-closed 报 `@loop 语法错`，不静默吞、不硬造 DAG。"""
+    with pytest.raises(Exception) as excinfo:
+        build_project(_golden(name))
+    assert "@loop 语法错" in str(excinfo.value), (
+        "%s 的 range @loop 应 fail-closed 报语法错（SYNTAX §113），实得: %s"
+        % (name, str(excinfo.value)[:120]))
+
+
+# ---------------------------------------------------------------------------
+# 309_errors 多文件工程（E_AFTER_SEG fail-closed）
+# ---------------------------------------------------------------------------
+
+def test_g8_309_errors_after_seg():
+    """309_errors 整目录：b_seg.vsql 的 `--@after a.vsql#9` 引用不存在段 →
+    E_AFTER_SEG（fail-closed，不静默吞段引用）。"""
+    with pytest.raises(Exception) as excinfo:
+        build_project(_golden("309_errors"))
+    code = getattr(excinfo.value, "code", "") or str(excinfo.value).split(":")[0]
+    assert code == "E_AFTER_SEG", "实得 %r" % (code,)

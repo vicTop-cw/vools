@@ -1,0 +1,5 @@
+--@sink hive:dw.t1
+--@sink pg:res mode=append
+--@sink mail:res name=out.csv algo=gzip
+--@sink parquet:/out/path
+SELECT 1;

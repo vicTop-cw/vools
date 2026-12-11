@@ -1,0 +1,7 @@
+--@sql s1
+SELECT 1;
+--@sql s1
+SELECT 2;
+--@loop i in 1..5001
+SELECT 3;
+--@endloop

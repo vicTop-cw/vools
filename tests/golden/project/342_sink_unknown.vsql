@@ -1,0 +1,2 @@
+--@sink kafka:topic
+SELECT 1;

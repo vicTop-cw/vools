@@ -1,0 +1,2 @@
+--@transform col=dt type=string
+SELECT 1;
