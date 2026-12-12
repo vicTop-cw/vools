@@ -8,6 +8,28 @@
 
 ## [Unreleased]
 
+### ✅ 2026-12-12：R119 — MCP 挂载样板重写（任何 AI 宿主两步接入）+ 通用技能态
+
+- **修复 `actus config` 三处致命错**（旧实现输出贴进宿主必启动失败）：
+  `PYTHONPATH` 曾拼不存在的 `actus/engine`（现 `vools 仓根 + actus 根`，命名空间
+  扩展两处齐全）；`args` 曾 `-m actus`（模块不存在，现 `-m vools.actus.cli mcp`）；
+  未设 `ACTUS_REPO_ROOT`（挂载后看不到用户动作仓，现显式注入，`--repo-root` 可覆盖）。
+- **client 覆盖扩到九类**：claude / cursor / cline / vscode / loomy / workbuddy /
+  trae / hermes / generic——JSON 形态统一 `{"mcpServers":{name:{command,args,env}}}`。
+- **真实挂载验收**（非纸面）：按输出配置原样起 server → JSON-RPC `initialize`
+  返回 `actus-mcp 0.1.0`、`tools/list` **195 个动作工具**；`tools/call
+  actus_wordcount` 长任务转后台，`actus_status` 轮询至 `status=ok`。
+- **通用技能态** `skills/actus/SKILL.md`：宿主无关的「发现→检查→执行→读结果」
+  四步 + 错误码处置表 + pack/inspect/install 分发流程；配套 `docs/MCP_MOUNT.md`。
+- 测试：`tests/test_mcp_mount_config_r119.py` **10 passed**（九 client 全覆盖 +
+  块可解析 + 路径存在性 + repo_root 覆盖）。
+
+## [0.11.0] - 2026-12-07
+
+> **本版主题：可信任分发三件套落地（pack / inspect / install --pack）+ 阶段 1 满窗收官。**
+> future_plan §4 阶段 1 于 2026-12-07 满窗收官（三锚定案），阶段 2 本地技术验收
+> 半场 W1~W4 全过（R117，3/3 ALL_GREEN）。
+
 ### ✅ 2026-12-07：R117 W4 — 三轮干净环境验收 3/3 ALL_GREEN，阶段 2 本地技术验收半场收官
 
 - **三轮全链路**（pack→inspect→install→run）：每轮独立临时根

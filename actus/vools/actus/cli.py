@@ -255,8 +255,12 @@ def _build_parser():
     p_dialog.add_argument('--fields', help='表单字段 JSON（form 模式）')
 
     p_config = sub.add_parser('config', help='生成 MCP 接入配置片段')
-    p_config.add_argument('client', choices=['claude', 'cursor', 'cline', 'vscode'],
+    p_config.add_argument('client',
+                          choices=['claude', 'cursor', 'cline', 'vscode',
+                                   'loomy', 'workbuddy', 'trae', 'hermes',
+                                   'generic'],
                           help='目标 AI 客户端类型')
+    p_config.add_argument('--repo-root', help='动作仓库根（ACTUS_REPO_ROOT）')
 
     p_scaffold = sub.add_parser('scaffold', help='AI：根据自然语言描述生成动作骨架')
     p_scaffold.add_argument('description', help='动作用途的自然语言描述')
@@ -1060,7 +1064,7 @@ def _dispatch(args) -> int:
         return _dispatch_loop(args)
 
     if args.command == 'config':
-        return _gen_config(args.client)
+        return _gen_config(args.client, getattr(args, 'repo_root', None))
 
     if args.command == 'scaffold':
         from vools.actus.scaffold import scaffold_action
@@ -1812,87 +1816,66 @@ def _dispatch_artifacts(args) -> int:
         return 2
 
 
-def _gen_config(client: str) -> int:
-    """生成指定 AI 客户端的 MCP server 配置片段（docs/10 §A.4）。"""
+def _gen_config(client: str, repo_root: str = None) -> int:
+    """生成 MCP 接入配置片段（任何 AI 宿主两步挂载，2026-12-12 重写）。
+
+    修正（旧实现三处致命错）：
+    1. `PYTHONPATH` 曾拼 `actus/engine`（不存在）→ 现拼 **vools 仓根 + actus 根**
+       （`vools` 主包 + `vools.actus` 命名空间扩展两处都要在 sys.path 上）；
+    2. `args` 曾写 `-m actus`（模块不存在）→ 现 `-m vools.actus.cli mcp`；
+    3. 未设 `ACTUS_REPO_ROOT` → 挂载后看不到用户动作仓，现显式注入
+       （`--repo-root` 覆盖；缺省探测 `../Actus` 邻仓，再退当前仓根）。
+    """
+    import json as _json
     import os
     import sys
 
-    # 自动检测 Python 解释器路径与仓库根
     python_path = sys.executable
-    # 仓库根 = engine 的上两级目录
+    # __file__ = <vools>/actus/vools/actus/cli.py → 三级上溯 = <vools> 仓根
     engine_dir = os.path.dirname(os.path.abspath(__file__))
-    repo_root = os.path.dirname(os.path.dirname(engine_dir))
+    actus_root = os.path.dirname(os.path.dirname(engine_dir))   # <vools>/actus
+    vools_root = os.path.dirname(actus_root)                    # <vools>
 
-    mcp_args = json.dumps(["-m", "actus", "mcp"])
-    env_block = json.dumps({
-        "PYTHONPATH": repo_root + "/engine",
-        "PYTHONIOENCODING": "utf-8"
-    }, indent=4)
+    if repo_root is None:
+        sibling = os.path.join(os.path.dirname(vools_root), "Actus")
+        repo_root = sibling if os.path.isdir(os.path.join(sibling, "actions"))             else vools_root
 
-    configs = {
-        'claude': (
-            '将以下配置添加到 Claude Desktop 的 claude_desktop_config.json：\n'
-            '(菜单 → File → Settings → Developer → Edit Config → mcpServers)\n\n'
-            '```json\n'
-            '{\n'
-            '  "mcpServers": {\n'
-            '    "actus": {\n'
-            f'      "command": {json.dumps(python_path)},\n'
-            f'      "args": {mcp_args},\n'
-            f'      "env": {env_block}\n'
-            '    }\n'
-            '  }\n'
-            '}\n'
-            '```'
-        ),
-        'cursor': (
-            '将以下配置添加到 Cursor 的 .cursor/mcp.json（项目级）或全局设置：\n\n'
-            '```json\n'
-            '{\n'
-            '  "mcpServers": {\n'
-            '    "actus": {\n'
-            f'      "command": {json.dumps(python_path)},\n'
-            f'      "args": {mcp_args},\n'
-            f'      "env": {env_block}\n'
-            '    }\n'
-            '  }\n'
-            '}\n'
-            '```'
-        ),
-        'cline': (
-            '将以下配置添加到 Cline / Continue 的 MCP 设置：\n\n'
-            '```json\n'
-            '{\n'
-            '  "mcpServers": {\n'
-            '    "actus": {\n'
-            f'      "command": {json.dumps(python_path)},\n'
-            f'      "args": {mcp_args},\n'
-            f'      "env": {env_block}\n'
-            '    }\n'
-            '  }\n'
-            '}\n'
-            '```'
-        ),
-        'vscode': (
-            '将以下配置添加到 VS Code 的 settings.json（.vscode/settings.json）：\n\n'
-            '```json\n'
-            '{\n'
-            '  "mcp.servers": {\n'
-            '    "actus": {\n'
-            '      "type": "stdio",\n'
-            f'      "command": {json.dumps(python_path)},\n'
-            f'      "args": {mcp_args},\n'
-            f'      "env": {env_block}\n'
-            '    }\n'
-            '  }\n'
-            '}\n'
-            '```'
-        ),
+    env = {
+        "PYTHONPATH": vools_root + os.pathsep + actus_root,
+        "PYTHONIOENCODING": "utf-8",
+        "PYTHONUTF8": "1",
+        "ACTUS_REPO_ROOT": os.path.abspath(repo_root),
     }
+    block = {
+        "mcpServers": {
+            "actus": {
+                "command": python_path,
+                "args": ["-m", "vools.actus.cli", "mcp"],
+                "env": env,
+            }
+        }
+    }
+    payload = _json.dumps(block, ensure_ascii=False, indent=2)
 
-    print(configs[client])
+    hints = {
+        'claude': 'Claude Desktop：Settings → Developer → Edit Config → 把 mcpServers 段并入 claude_desktop_config.json',
+        'cursor': 'Cursor：项目级 .cursor/mcp.json，或 Settings → MCP 里粘贴',
+        'cline': 'Cline / Roo / Continue：MCP Servers → Configure，粘贴 mcpServers 段',
+        'vscode': 'VS Code（Copilot MCP）：settings.json 中 "mcp.servers" 段（键名按版本核对）',
+        'loomy': 'Loomy：设置 → MCP / 连接器 → 添加 stdio 服务器，粘贴 mcpServers 段',
+        'workbuddy': 'workbuddy：MCP 配置（mcp.json）里并入 mcpServers 段',
+        'trae': 'Trae：Settings → MCP → Add → 粘贴（JSON 形态与 mcpServers 同构）',
+        'hermes': 'Hermes（WSL/CLI）：~/.hermes/mcp.json 或等价配置，注意 Windows 路径需 /mnt/e 映射',
+        'generic': '通用：任何支持 MCP stdio 的宿主，mcpServers 段直接可用',
+    }
+    print('【%s】%s' % (client, hints[client]))
     print()
-    print('提示：配置生效可能需要重启 AI 客户端。')
+    print('```json')
+    print(payload)
+    print('```')
+    print()
+    print('挂载后自检：`%s -m vools.actus.cli list`（同 env 下）应列出动作；'
+          '宿主侧应出现 actus_* 工具。' % python_path)
     return 0
 
 

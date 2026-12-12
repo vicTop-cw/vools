@@ -9,6 +9,7 @@ RegistryManager/TeamManager/VisibilityEngine 的配置目录。
 """
 import importlib
 import json
+import re
 from dataclasses import asdict
 import os
 import sys
@@ -40,18 +41,30 @@ def _cfg_dir(tmp_path, monkeypatch):
 # ── _gen_config ──
 
 class TestGenConfig:
-    @pytest.mark.parametrize('client', ['claude', 'cursor', 'cline', 'vscode'])
+    """R119 语义收紧：旧断言锚的是**坏配置**（-m actus / PYTHONPATH 指
+    actus/engine / 无 ACTUS_REPO_ROOT——贴进宿主必启动失败）。现按新契约：
+    九类 client、args 指向 vools.actus.cli、env 两处路径 + 动作仓、配置块可解析。
+    """
+
+    @pytest.mark.parametrize('client', ['claude', 'cursor', 'cline', 'vscode',
+                                        'loomy', 'workbuddy', 'trae', 'hermes',
+                                        'generic'])
     def test_ok(self, client, capsys):
         assert cli._gen_config(client) == 0
         out = capsys.readouterr().out
-        assert sys.executable and (json.dumps(sys.executable) in out)
-        assert '"-m"' in out  # json.dumps(["-m", "actus", "mcp"])
-        assert '重启 AI 客户端' in out
+        assert json.dumps(sys.executable) in out
+        assert '"vools.actus.cli"' in out, 'args 必须是 -m vools.actus.cli mcp'
+        assert '"ACTUS_REPO_ROOT"' in out, '必须注入动作仓根'
+        block = json.loads(re.search("```json" + chr(10) + "(.*?)" + chr(10) + "```", out, re.S).group(1))
+        assert set(block) == {"mcpServers"} and "actus" in block["mcpServers"]
 
     def test_vscode_shape(self, capsys):
+        """统一 mcpServers 形态（旧实现自定义 "mcp.servers"+"type" 是未验证的猜测）。"""
         assert cli._gen_config('vscode') == 0
         out = capsys.readouterr().out
-        assert '"mcp.servers"' in out and '"type": "stdio"' in out
+        block = json.loads(re.search("```json" + chr(10) + "(.*?)" + chr(10) + "```", out, re.S).group(1))
+        assert block["mcpServers"]["actus"]["args"] == [
+            "-m", "vools.actus.cli", "mcp"]
 
     def test_outputs_differ(self, capsys):
         outs = []

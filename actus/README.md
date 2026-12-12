@@ -2,7 +2,7 @@
 
 工作流自动化与动作编排引擎，提供动作数据模型、执行器、工作流调度、注册表、密钥管理、信任决策、安全扫描、沙箱环境等核心功能。
 
-> **当前版本 0.10.0** —— 变更详情见 [CHANGELOG.md](CHANGELOG.md)。
+> **当前版本 0.11.0** —— 变更详情见 [CHANGELOG.md](CHANGELOG.md)。
 > 本版主题是「门禁收口 + 发布面收敛」：R105 审计补测 141 用例、公开覆盖真实 100%
 > （R110 收敛降级 10 个 API 候选）、整段连续门禁跑通（R115 wsl SIGTERM 修复 +
 > R116 惰性 import 深化）、CLI 冷启动优化（R114 诊断 + actus_fast.sh），
@@ -19,6 +19,20 @@ pip install vools-actus
 ```bash
 pip install "vools>=0.9.0" "vools-bridges>=0.9.0"
 ```
+
+## 挂载到任何 AI 宿主（通用技能 + MCP）
+
+**动作写一次，所有 AI 宿主统一接入**——不需要为 Loomy / workbuddy / Trae / Hermes
+各写一份技能。两步：
+
+```bash
+actus config loomy        # 生成 mcpServers JSON（client: claude|cursor|cline|vscode|loomy|workbuddy|trae|hermes|generic）
+actus config generic --repo-root D:/path/to/Actus   # 指向自己的动作仓
+```
+
+把输出的 `mcpServers` 段粘进宿主 MCP 配置即可；动作会被动态映射为 `actus_*`
+工具（2026-12-12 实测 195 个）。详见 [docs/MCP_MOUNT.md](docs/MCP_MOUNT.md)，
+宿主无关的使用说明见 [skills/actus/SKILL.md](skills/actus/SKILL.md)。
 
 ## 资源与路径（开发必读）
 
@@ -227,7 +241,7 @@ print("Hello from Actus!")
 
 ```bash
 # 版本与帮助
-actus --version                # actus 0.10.0
+actus --version                # actus 0.11.0
 actus                          # 无子命令时打印用法（退出码 2）
 
 # 执行动作（<target> 支持六种形态，见下）
