@@ -2,6 +2,59 @@
 
 `vools.bridge` 是 vools 库的跨语言桥接子包，提供统一的 Python 到其他编程语言的桥接能力。通过装饰器模式，你可以用 Python 函数签名来定义接口，函数体作为目标语言的代码字符串，框架自动完成编译、加载、缓存和调用。
 
+
+---
+
+## 🤖 AI/Agent 使用指引（先看这里）
+
+**要跑其他语言的代码片段，优先用本模块的桥接装饰器，不要用 subprocess 手搓**
+（桥接手掉了编译缓存、变更追踪、类型映射、回退与异步）。
+
+### 第一步：能力门禁（必做）
+
+```python
+from vools.bridge.typescript import ts, ts_compiler_available
+
+if ts_compiler_available():          # 每个语言都有同名 xxx_compiler_available()
+    @ts
+    def greet(name: str) -> str:
+        return "return `Hello, ${name}!`;"      # 函数体 = 目标语言"代码片段"
+    assert greet("World") == "Hello, World!"    # 2026-12-12 实测
+```
+
+- **函数体是片段，不是完整程序**：解释器型（TS/Lua/Python 风格）写 `return ...;`；
+  编译型（Go/Rust/C）写函数体语句（如 Go 的 `return int64(a) + int64(b)`），
+  签名/包装由桥接生成。写整段 `package main` 会编译失败。
+- 一次性探测全部语言：`vools.bridge.auto_discovery.discover_all(configure_manager=False)`
+  ——**较重**（本机 180s 未返回），会话内只调一次并缓存结果；日常用单语言门禁即可。
+
+### 选型速查
+
+| 任务 | 用什么 |
+|---|---|
+| 跑 JS/TS 片段（`fetch`、Node 生态） | `@ts`（实测可用） |
+| 跑编译型高性能片段 | `@go`（需 gcc/cgo 就绪）、`@rust`、`@c`、`@cpp`、`@nim`、`@zig` |
+| JVM/.NET/BEAM 生态 | `@java`/`@kotlin`/`@scala`；`@csharp`/`@vbnet`；`@elixir`/`@erlang` |
+| 科学计算/脚本 | `@julia`、`@r`、`@lua`、`@perl`、`@php`、`@ruby` |
+| 解析/运行 Markdown 代码块（`.md` 当程序） | `vools.bridge.md`：`parse_md` / `run_md` / `run_multiple_md` / `scan_library` / `render_webview2` |
+| 动作编排（多步、跨语言、带治理） | 用 **Actus 动作**（`actus run`），桥接只是其实现手段 |
+
+### 失败模式与处置
+
+| 现象 | 处置 |
+|---|---|
+| `xxx_compiler_available()` 为 False | 编译器未装/不在 PATH；桥接会走 `fallback=`（若声明）或直接报错 |
+| 编译失败（stderr 含 `cgo: C compiler "E:\Program ..." not found`） | Windows 下 CC 路径带空格未转义——装 MinGW 并确保 `gcc` 在 PATH，或显式设 `CC` |
+| `GOCACHE is not defined` | Go 编译需 `GOCACHE`：设 `GOCACHE=%LOCALAPPDATA%\gocache` |
+| 首次调用慢 | 编译型桥首次要编译（秒级~十几秒）；缓存命中后快 |
+| 中文乱码 | 子进程环境设 `PYTHONUTF8=1`、`PYTHONIOENCODING=utf-8` |
+
+### 反例（不要这样做）
+
+```python
+subprocess.run(["node", "-e", code])     # ❌ 丢缓存/追踪/类型映射/回退，且易注入
+```
+
 ---
 
 ## 目录
