@@ -114,3 +114,184 @@ def test_g8_309_errors_after_seg():
         build_project(_golden("309_errors"))
     code = getattr(excinfo.value, "code", "") or str(excinfo.value).split(":")[0]
     assert code == "E_AFTER_SEG", "实得 %r" % (code,)
+
+# ---------------------------------------------------------------------------
+# F9 — 变量两级渲染（globals / skip_render 进工程配置与 flow_ctx）
+# ---------------------------------------------------------------------------
+
+from vools.sql.vsql.project import parse_project_yaml, make_flow_ctx
+
+_F9_YAML = """dialect: sqlite
+globals:
+  src_table: db.main_tbl
+  env_tag: prod
+skip_render: false
+"""
+
+_F9_YAML_SKIP = """dialect: sqlite
+globals:
+  src_table: db.main_tbl
+skip_render: true
+"""
+
+
+def test_f9_parse_globals():
+    """globals 段解析为 dict（工程级变量底座）。"""
+    cfg = parse_project_yaml(_F9_YAML)
+    assert cfg["globals"] == {"src_table": "db.main_tbl", "env_tag": "prod"}
+    assert cfg["skip_render"] is False
+
+
+def test_f9_parse_skip_render():
+    cfg = parse_project_yaml(_F9_YAML_SKIP)
+    assert cfg["skip_render"] is True
+    assert cfg["globals"]["src_table"] == "db.main_tbl"
+
+
+def test_f9_parse_skip_render_false_default():
+    assert parse_project_yaml("dialect: sqlite\n")["skip_render"] is False
+    assert parse_project_yaml("skip_render: no\n")["skip_render"] is False
+
+
+def test_f9_build_project_cfg_passthrough(tmp_path):
+    """build_project 把 globals/skip_render 挂上 DagGraph。"""
+    (tmp_path / "a.vsql").write_text("SELECT 1;\n", encoding="utf-8")
+    (tmp_path / "project.yaml").write_text(
+        "dialect: sqlite\nglobals:\n  src_table: db.x\nskip_render: false\n",
+        encoding="utf-8")
+    graph = build_project(str(tmp_path))
+    assert graph.globals == {"src_table": "db.x"}
+    assert graph.skip_render is False
+
+
+def test_f9_make_flow_ctx_two_level():
+    """两级变量：globals 底座 + 文件级覆盖（工程级 < 文件级）。"""
+    graph = build_project(os.path.join(GOLDEN, "301_linear_chain"))
+    graph.globals = {"src_table": "db.global_tbl", "only_global": "G"}
+    ctx = make_flow_ctx(graph, file_ctx={"src_table": "db.file_tbl"})
+    assert ctx["src_table"] == "db.file_tbl", "文件级覆盖同名 globals"
+    assert ctx["only_global"] == "G", "未覆盖的 globals 保留"
+
+
+def test_f9_skip_render_passthrough(tmp_path):
+    """skip_render=True → 空 CTX → ${X} 全部透传（骨架不预展开）。"""
+    (tmp_path / "a.vsql").write_text(
+        "SELECT * FROM ${src_table};\n", encoding="utf-8")
+    (tmp_path / "project.yaml").write_text(
+        "dialect: sqlite\nglobals:\n  src_table: db.x\nskip_render: true\n",
+        encoding="utf-8")
+    graph = build_project(str(tmp_path))
+    ctx = make_flow_ctx(graph)
+    assert dict(ctx) == {}, "skip_render 时 flow_ctx 置空"
+
+    from vools.sql.vsql.runtime import Runtime
+    sql = Runtime().render("SELECT * FROM ${src_table};", ctx)
+    assert sql == "SELECT * FROM ${src_table};", "占位符透传不渲染"
+
+
+def test_f9_globals_render(tmp_path):
+    """skip_render=False → globals 进 flow_ctx → 渲染替换生效。"""
+    (tmp_path / "a.vsql").write_text(
+        "SELECT * FROM ${src_table};\n", encoding="utf-8")
+    (tmp_path / "project.yaml").write_text(
+        "dialect: sqlite\nglobals:\n  src_table: db.x\n",
+        encoding="utf-8")
+    graph = build_project(str(tmp_path))
+    ctx = make_flow_ctx(graph)
+
+    from vools.sql.vsql.runtime import Runtime
+    sql = Runtime().render("SELECT * FROM ${src_table};", ctx)
+    assert sql == "SELECT * FROM db.x;", "工程级 globals 注入渲染"
+
+
+# ---------------------------------------------------------------------------
+# 工程级产物：emit_plan_db（schema v2 六表）/ emit_task_rows
+# ---------------------------------------------------------------------------
+
+import json
+import sqlite3
+
+
+def _plan_db(tmp_path, sample="301_linear_chain"):
+    from vools.sql.vsql.project import build_project, emit_plan_db
+    root = _golden(sample)
+    graph = build_project(root)
+    db = str(tmp_path / "plan.db")
+    emit_plan_db(graph, db)
+    return graph, db
+
+
+def test_emit_plan_db_schema_v2_six_tables(tmp_path):
+    """六表齐备 + plan_meta.version=2 + 表行数与该图节点数一致。"""
+    graph, db = _plan_db(tmp_path)
+    con = sqlite3.connect(db)
+    cur = con.cursor()
+    names = [r[0] for r in cur.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")]
+    assert names == ["edges", "files", "loops", "nodes", "plan_meta", "vars"]
+    version, dialect, project = cur.execute(
+        "SELECT version, dialect, project FROM plan_meta").fetchone()
+    assert version == 2
+    assert dialect == "sqlite"
+    assert project == "301_linear_chain"
+    assert cur.execute("SELECT COUNT(*) FROM nodes").fetchone()[0] == len(graph.nodes)
+    assert cur.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 3
+    # 线性链：两条 order 边（a→b→c）
+    assert cur.execute("SELECT COUNT(*) FROM edges").fetchone()[0] == 2
+    con.close()
+
+
+def test_emit_plan_db_batches_and_status(tmp_path):
+    """batch 按拓扑分层（0/1/2），status 初始 pending。"""
+    _graph, db = _plan_db(tmp_path)
+    con = sqlite3.connect(db)
+    rows = list(con.execute(
+        "SELECT id, batch, status FROM nodes ORDER BY seg_idx"))
+    assert [r[1] for r in rows] == [0, 1, 2]
+    assert {r[2] for r in rows} == {"pending"}
+    con.close()
+
+
+def test_emit_plan_db_deterministic(tmp_path):
+    """同参数两次导出**逐字节一致**（§7 确定性；compiled_at 缺省空串）。"""
+    graph, db1 = _plan_db(tmp_path)
+    from vools.sql.vsql.project import emit_plan_db
+    db2 = str(tmp_path / "plan2.db")
+    emit_plan_db(graph, db2)
+    assert open(db1, "rb").read() == open(db2, "rb").read()
+
+
+def test_emit_plan_db_globals_as_global_passthrough(tmp_path):
+    """F9 接线闭环：project.yaml globals → vars 表 scope=global 行。"""
+    from vools.sql.vsql.project import build_project, emit_plan_db
+    root = tmp_path / "proj"
+    root.mkdir()
+    (root / "project.yaml").write_text(
+        "dialect: sqlite\nglobals:\n  src_table: db.main_tbl\n", encoding="utf-8")
+    (root / "a.vsql").write_text("SELECT 1;\n", encoding="utf-8")
+    graph = build_project(str(root))
+    db = str(tmp_path / "plan.db")
+    emit_plan_db(graph, db)
+    con = sqlite3.connect(db)
+    rows = list(con.execute(
+        "SELECT name, scope, kind, bound FROM vars ORDER BY name"))
+    assert rows == [("src_table", "global", "global_passthrough", "passthrough")]
+    con.close()
+
+
+def test_emit_task_rows_json_and_sqlite(tmp_path):
+    """任务行双形态：json 行列表 / sqlite tasks 表，行数=节点数。"""
+    from vools.sql.vsql.project import build_project, emit_task_rows
+    graph = build_project(_golden("301_linear_chain"))
+    tj = tmp_path / "tasks.json"
+    emit_task_rows(graph, str(tj))
+    rows = json.loads(tj.read_text(encoding="utf-8"))
+    assert len(rows) == len(graph.nodes)
+    assert rows[0]["task_id"] == "a.vsql#1"
+    assert rows[0]["batch"] == 0 and rows[0]["status"] == "pending"
+    assert rows[1]["deps"] == "a.vsql#1"
+    td = tmp_path / "tasks.db"
+    emit_task_rows(graph, str(td))
+    con = sqlite3.connect(str(td))
+    assert con.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == len(graph.nodes)
+    con.close()

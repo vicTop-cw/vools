@@ -898,6 +898,24 @@ def _parse_var_line(s, ln, path):
         else:
             raw_val = after
 
+    if op == "<~" and raw_val.startswith("@run"):
+        # v2 对齐 vsql-mbt：`NAME <~ @run_pg 'f.sql'`（文件形态 + 入口方言后缀，
+        # 与 canonical `NAME <- @run_pg <~ 'f.sql'` 等价）——322 金样实证。
+        after = raw_val[4:].lstrip()
+        if after.startswith("_"):
+            mtok = re.match(r"^_([A-Za-z_]\w*)", after)
+            raw_suf = mtok.group(1).lower() if mtok else ""
+            suf = normalize_dialect(raw_suf)
+            if suf not in _DIALECTS:
+                raise ParseError(
+                    "%s:%d  [E_RUN_DIALECT] @run_ 后缀不是已知方言"
+                    "（sqlite|pg|mysql|oracle|spark）：_%s" % (path, ln, raw_suf))
+            after = after[len(raw_suf) + 1:].strip()
+            run_dialect = suf
+            pg = (suf == "pg")
+        is_run = True
+        raw_val = after.strip()
+
     if op == "<~":
         val = raw_val.strip()
         if not val.startswith("'"):
