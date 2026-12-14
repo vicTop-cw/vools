@@ -61,3 +61,32 @@
 - p3 侧现状（2026-11-30）：decos/HDFS vic/ 引擎加载版四方一致
   （vsql=`7943e4ad`、runtime=`89514116`、vools=`91023c5b`）——同事当前经 HDFS vic/ 两行 bootstrap 已可用 vsql，
   本计划的 wheel 路线是其产品化替代，不改变 p3 现有通道。
+
+## 收官记录（2026-12-14）
+
+**W1 重打 wheel — ✅**
+- vools **0.9.1** 重打（`dist/vools-0.9.1-*`），解包核验：`sql/vsql/project.py`（12-03
+  新增的工程级入口）、`plan.py`、`parallel.py`、`ordinals.py` 全在包内（0.9.0 缺的
+  project 已补齐）；F9 `globals/skip_render`、`emit_plan_db/emit_task_rows`、
+  `<~ @run_xxx` 修复均在 wheel 字节内取证。
+- **解压即用实测**：解 wheel → 隔离 sys.path → `build_project + emit_plan_db +
+  emit_task_rows` 成功（py3.13 与 **py3.6 双绿**）；`.venv36` 跑
+  `tests/sql/test_vsql_folder_orch.py` **23 passed（exit=0）**。
+- 附带修：pyproject 作者邮箱 `maintainers@vools.invalid`（`.invalid` 保留域，
+  **PyPI 直接 400 拒收**）→ 改真实邮箱（根/pyk/packages-vsql 三处）；vools 0.9.1、
+  vools-xl 0.9.1、vools-actus 0.11.0 均已上传 PyPI 且 sha256 回读一致。
+
+**W3 vsql shim 共存 — ✅（分层验收）**
+- shim 已按最新源码**重新镜像**（此前 11-30 快照：parser 974 vs 现 1595 行等显著漂移），
+  仅 `emitter.py` 基座改指自带 `_emitter_core`（p3 monolith 无 `vools.sql` 子包）；
+  新增导出（make_flow_ctx/emit_plan_db/emit_task_rows/PLAN_DB_SCHEMA_VERSION）同步进
+  `__all__`。
+- **Tier A（真实 monolith）✅**：模拟 p3 布局（monolith `vools.py` + decos 镜像 +
+  `spark_init` 桩）→ `import vools` 仍是 monolith（`vDF` 在）、`import vsql` 共存、
+  `compile_file` 出段、`default_runtime()` 装配到 monolith vDF、
+  `run_sql('select 1 as v')` **Spark 实测返回 1 行**。
+- **Tier B（契约桩）✅**：py3.13 与 py3.6 双绿（`vools.py` 契约桩提供 vDF/vPg/
+  get_months…）。
+- 已如实记录的边界：真实 monolith 本机 import 需两个环境补齐（`spark_init` 本机抛
+  IndexError → 桩；`decos` 依赖本机镜像路径）；py3.6 走真实 Spark 不可行
+  （pyspark 2.4 + JDK17 不兼容），故 py3.6 以 Tier B + wheel 解压即用验收为准。

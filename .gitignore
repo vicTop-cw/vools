@@ -188,6 +188,12 @@ fist-mbt/server.log
 /.atomcode/
 
 # ===== 打包产物目录（含 *.egg-info/ 与 build/lib，由打包步骤生成）=====
-/packages/
+# 例外：vsql 顶层 shim wheel 的**源码**是分发必需（W3 p3 共存版）——整目录例外，
+# 其中 dist/build/egg-info 由打包产物规则单独忽略。
+!/packages/vsql/
+!/packages/vsql/**
+/packages/vsql/dist/
+/packages/vsql/build/
+/packages/vsql/*.egg-info/
 fist-mbt/memory/
 derby.log

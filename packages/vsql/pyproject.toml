@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vsql"
+version = "0.9.1"
+authors = [
+    { name = "Victor", email = "victortop921129@gmail.com" },
+]
+description = "vsql（SQL 注解 DSL 编译器）—— 独立顶层包，p3 monolith vools.py 共存版"
+readme = "README.md"
+license = { file = "LICENSE" }
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.6",
+    "Programming Language :: Python :: 3.7",
+    "Programming Language :: Python :: 3.8",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Operating System :: OS Independent",
+]
+requires-python = ">=3.6"
+# 零强制依赖：本包自带 vsql 编译/执行镜像与 emitter 基座；
+# default_runtime() 在运行时才尝试 import vools（p3 monolith 或库栈），
+# 缺 vDF 时给明确报错，不阻塞纯编译路径。
+dependencies = []
+
+[project.urls]
+"Homepage" = "https://github.com/vicTop-cw/vools"
+"Repository" = "https://github.com/vicTop-cw/vools"
+
+[tool.setuptools.packages.find]
+include = ["vsql*"]
+
+[tool.setuptools.package-data]
+"vsql" = ["*.md"]

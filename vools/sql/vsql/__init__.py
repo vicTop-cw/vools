@@ -42,7 +42,8 @@ from .project import (
     ProjectError, DagNode, DagWarn, DagGraph,
     build_dag, lift_dag, render_dag_text, dag_to_dict,
     scan_project, build_project, parse_project_yaml, read_project_yaml,
-    node_key,
+    node_key, make_flow_ctx, emit_plan_db, emit_task_rows,
+    PLAN_DB_SCHEMA_VERSION,
 )
 # 并行执行器：psycopg2 可选导入（本模块 import 不依赖 psycopg2，见 parallel.py）
 from .parallel import (
@@ -81,7 +82,8 @@ __all__ = [
     "ProjectError", "DagNode", "DagWarn", "DagGraph",
     "build_dag", "lift_dag", "render_dag_text", "dag_to_dict",
     "scan_project", "build_project", "parse_project_yaml", "read_project_yaml",
-    "node_key",
+    "node_key", "make_flow_ctx", "emit_plan_db", "emit_task_rows",
+    "PLAN_DB_SCHEMA_VERSION",
     # @loop 并行执行器（PG 任务表 + 多 engine 抢任务）
     # G6：补导出常量/工具与 parallel_main 别名，供 Clip 消费方从包层 import
     "TASKS", "DDL_TABLE", "DDL_INDEX", "DDL_INDEX_NAME", "RETRY_HINTS",

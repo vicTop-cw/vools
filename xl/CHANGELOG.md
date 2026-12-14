@@ -2,15 +2,17 @@
 
 本文件记录 `vools-xl` 的变更。版本号遵循语义化版本。
 
-> **统一版本线**：vools 生态（`vools` / `vools-bridges` / `vools-actus` /
-> `vools-rhop` / `vools-rx` / `vools-dll32` / `vools-pyk` / `vools-xl`）
-> 自 0.9.0 起**版本号对齐**，同一版本号代表互相兼容的一组。
-
-> **统一版本线**：vools 生态（`vools` / `vools-bridges` / `vools-actus` /
-> `vools-rhop` / `vools-rx` / `vools-dll32` / `vools-pyk` / `vools-xl`）
-> 自 0.9.0 起**版本号对齐**，同一版本号代表互相兼容的一组。
+> **版本线**：以仓库根 `VERSIONING.md` 为唯一真源——本包属**生态线 0.9.x**
+> （actus 走独立引擎线，见该文件；旧「所有包同版本号」的表述已作废）。
 
 ## [Unreleased]
+
+## [0.9.1] - 2026-12-14
+
+> pythonic 便捷层 + AI 高频 API 补发（0.9.0 之后累积：Book 枚举/访问协议、
+> Sheet read_cell/write_cell/append_rows/find/iter_rows/dimensions、copy_sheet、
+> quick_format；README 增 AI 使用指引）。
+
 
 ### ✅ 2026-12-11：R118 二批 — AI 高频操作 API（写侧分发/追加/查找/复制/快捷格式）
 
