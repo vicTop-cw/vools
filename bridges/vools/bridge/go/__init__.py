@@ -23,7 +23,9 @@ vools.bridge.go - Go 语言桥接模块
     if go_compiler_available():
         @go
         def add(a: int, b: int) -> int:
-            return "return int64(a) + int64(b)"
+            # 函数体是 Go **函数体片段**：参数已是 cgo C 类型（int→C.longlong），
+            # 直接运算返回即可；写 `int64(a) + int64(b)` 会因类型不匹配编译失败。
+            return "return a + b"
 
         print(add(2, 3))   # -> 5
 

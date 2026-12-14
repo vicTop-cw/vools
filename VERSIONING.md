@@ -25,5 +25,8 @@
 | vools | 0.9.1 | 0.9.0 | 0.9.1 含 vsql 工程级入口/F9/emit 导出器，本次补发 |
 | vools-xl | 0.9.1 | 0.9.0 | 0.9.1 含 pythonic 便捷层 + AI 高频 API，本次补发 |
 | vools-actus | 0.11.0 | 0.10.0 | 0.11.0 含 pack/inspect/install、demo 语义化、MCP config 修复，本次首发 |
-| vools-bridges | 0.9.0 | 0.9.0 | 无本轮变更，不重发 |
+| vools-bridges | 0.9.1 | 0.9.1 | Go 桥 cgo 修复（CC 跨盘符/空格引号/GOCACHE/-s -w 防 193/bool→C._Bool），本次补发 |
 | vools-pyk | 0.9.1 | 0.9.1 | 已在售 |
+
+> 发布批次：2026-12-14 一次上线 vools 0.9.1 / vools-bridges 0.9.1 / vools-xl 0.9.1 /
+> vools-actus 0.11.0，四包 sha256 上传后回读一致（详见 `changelog/v0.9.1.md`）。

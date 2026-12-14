@@ -117,10 +117,14 @@ def _shared_lib_ext() -> str:
 # ----------------------------------------------------------------------------
 
 # Python 类型 → Go 端 cgo 类型（c-shared 暴露的 C ABI 类型）
+# 2026-12-14 修：cgo 里布尔是 `C._Bool`（不是 `C.bool`）——
+# 旧映射会让带 bool 参数/返回的 Go 函数直接 `could not determine what C.bool refers to`。
+_GO_BOOL = 'C._Bool'
+
 PY_TO_GO_TYPE = {
     int: 'C.longlong',
     float: 'C.double',
-    bool: 'C.bool',
+    bool: _GO_BOOL,
     str: '*C.char',
     bytes: 'unsafe.Pointer',  # 配 len 参数
     list: 'unsafe.Pointer',   # 配 len 参数
@@ -143,7 +147,7 @@ _GO_TYPE_ALIASES = {
     'float32': 'C.float',
     'float64': 'C.double',
     'double': 'C.double',
-    'bool': 'C.bool',
+    'bool': _GO_BOOL,
     'str': '*C.char',
     'string': '*C.char',
     'bytes': 'unsafe.Pointer',
@@ -196,7 +200,7 @@ def infer_go_argtypes(args):
     result = []
     for arg in args:
         if isinstance(arg, bool):
-            result.append('C.bool')
+            result.append(_GO_BOOL)
         elif isinstance(arg, int):
             result.append('C.longlong')
         elif isinstance(arg, float):
@@ -236,7 +240,7 @@ GO_TO_CTYPES = {
     'C.ulonglong': ctypes.c_uint64,
     'C.float': ctypes.c_float,
     'C.double': ctypes.c_double,
-    'C.bool': ctypes.c_bool,
+    _GO_BOOL: ctypes.c_bool,
     '*C.char': ctypes.c_char_p,
     'unsafe.Pointer': ctypes.c_void_p,
     'C.void': None,
@@ -273,55 +277,109 @@ def _resolve_go_ret_type(annotation):
 # 编译逻辑
 # ----------------------------------------------------------------------------
 
-def _find_c_compiler() -> str:
-    """
-    查找系统上可用的 C 编译器（用于 cgo）
+# cgo 产物必须去调试信息：2026-12-14 实测（Go 1.26.5 / Windows），默认内链会把
+# DWARF 节放到 RVA 0x100000000（超出 SizeOfImage），生成的 DLL 结构非法——
+# LoadLibrary 报 WinError 193「不是有效的 Win32 应用程序」（gcc 小 DLL 正常，
+# 排除位宽/依赖因素；`-s -w` 后同源 DLL 加载成功且 add(2,3)=5）。
+_GO_LDFLAGS = '-s -w'
 
-    优先查找功能完整的 MinGW GCC，避免使用可能缺少头文件的
-    精简版 GCC（如 FreeBasic 内置的 GCC）。
+# 构建配方版本：缓存文件名带 tag，配方变更（如加 -s -w）即整体失效，
+# 防止机器上残留的旧坏 DLL 继续命中（2026-12-14）。
+_GO_CACHE_TAG = 'v2'
 
-    返回：
-        C 编译器路径或命令名
+def _candidate_mingw_bins() -> list:
+    r"""MinGW/MSYS2 候选 bin 目录（跨盘符 + 环境变量）。
+
+    2026-12-14 修：旧实现只列 `C:\...` 四个硬编码路径，装了 `E:\mingw64`
+    的机器会被迫落到 PATH 里的精简 gcc/wrapper（或空格路径），cgo 直接
+    `C compiler "E:\Program" not found`。现按「常见布局 × 全部盘符」展开，
+    并支持 `MINGW_HOME` / `MSYS2_ROOT` 显式指定。
     """
-    # 优先查找 MinGW GCC（在常见安装路径中）
-    mingw_paths = [
+    names = (r'mingw64\bin', r'mingw32\bin',
+             os.path.join('msys64', 'mingw64', 'bin'),
+             os.path.join('msys64', 'ucrt64', 'bin'),
+             os.path.join('msys64', 'clang64', 'bin'))
+    out = []
+    # 1) 环境变量显式指定优先
+    for env_key, sub in (('MINGW_HOME', 'bin'),
+                         ('MSYS2_ROOT', os.path.join('mingw64', 'bin'))):
+        root = os.environ.get(env_key)
+        if root:
+            out.append(os.path.join(root, sub))
+    # 2) 常见固定位置（含原 4 条）
+    out += [
         os.path.join(os.environ.get('LOCALAPPDATA', ''), 'mingw64', 'mingw64', 'bin'),
-        os.path.join(os.environ.get('PROGRAMFILES', 'C:\\Program Files'), 'mingw64', 'bin'),
-        'C:\\mingw64\\bin',
-        'C:\\msys64\\mingw64\\bin',
-        'C:\\msys64\\ucrt64\\bin',
+        os.path.join(os.environ.get('PROGRAMFILES', r'C:\Program Files'), 'mingw64', 'bin'),
+        r'C:\mingw64\bin', r'C:\msys64\mingw64\bin', r'C:\msys64\ucrt64\bin',
     ]
-    for cc_name in ('gcc', 'cc', 'clang', 'cl.exe'):
-        # 优先检查 MinGW 路径
-        for mp in mingw_paths:
+    # 3) 全盘符扫描（Windows any drive）——本机 E:\mingw64\bin 即由此命中
+    if os.name == 'nt':
+        import string
+        for drive in string.ascii_uppercase:
+            root = drive + ':' + os.sep
+            if not os.path.isdir(root):
+                continue
+            for rel in names:
+                out.append(os.path.join(root, rel))
+    # 去重（保序）
+    seen, uniq = set(), []
+    for c in out:
+        k = os.path.normcase(c)
+        if k and k not in seen and os.path.isdir(c):
+            seen.add(k); uniq.append(c)
+    return uniq
+
+
+def _find_c_compiler() -> str:
+    """查找可用的 C 编译器（cgo 用）——优先非空格路径的完整 MinGW GCC。
+
+    顺序：候选 MinGW/MSYS2 bin（跨盘符）→ PATH 搜索（排除 FreeBasic 精简 gcc）
+    → 最后才是带空格的候补（由 `_build_env_with_cc` 加引号兜底）。
+    """
+    # 1) 候选目录里的真 gcc（非空格路径优先——cgo 的 CC 解析对空格敏感）
+    spaced = []
+    for cc_name in ('gcc', 'cc', 'clang'):
+        for mp in _candidate_mingw_bins():
             cc_path = os.path.join(mp, cc_name + '.exe')
             if os.path.isfile(cc_path):
-                return cc_path
-        # 回退到 PATH 搜索
+                if ' ' in cc_path:
+                    spaced.append(cc_path)
+                else:
+                    return cc_path
+    # 2) PATH 搜索
+    for cc_name in ('gcc', 'cc', 'clang', 'cl.exe'):
         cc_path = shutil.which(cc_name)
         if cc_path:
-            # 排除已知缺少头文件的精简版 GCC
-            cc_lower = cc_path.lower()
-            if 'freebasic' in cc_lower:
+            if 'freebasic' in cc_path.lower():
                 continue
+            if ' ' in cc_path:
+                spaced.append(cc_path); continue
             return cc_path
+    # 3) 带空格的候补（如 Program Files 下的 cl.exe）——交给调用方加引号
+    if spaced:
+        return spaced[0]
     return 'gcc'
 
 
 def _build_env_with_cc() -> dict:
-    """
-    构建包含 C 编译器路径的子进程环境
+    r"""构建 cgo 子进程环境：CC/PATH/GOCACHE/GOTMPDIR。
 
-    返回：
-        dict: 环境变量字典
+    - 路径含空格 → `CC` 加**引号**（Go 的 cgo 按 shell-like 规则切 CC 参数，
+      裸空格路径会被截断成 `E:\Program`，2026-12-14 实测）；
+    - `GOCACHE`/`GOTMPDIR` 缺省兜底到系统临时目录（精简环境里 `%LocalAppData%`
+      不可见时，go 会直接 `build cache is required, but could not be located`）。
     """
     env = os.environ.copy()
     cc_path = _find_c_compiler()
     cc_dir = os.path.dirname(cc_path)
     if cc_dir and cc_dir not in env.get('PATH', ''):
         env['PATH'] = cc_dir + os.pathsep + env.get('PATH', '')
-    # 使用完整路径而非 basename，确保 Go 的 cgo 使用正确的 C 编译器
-    env['CC'] = cc_path
+    env['CC'] = ('"%s"' % cc_path) if ' ' in cc_path else cc_path
+    env.setdefault('CGO_ENABLED', '1')
+    if not env.get('GOCACHE'):
+        env['GOCACHE'] = os.path.join(tempfile.gettempdir(), 'vools-go-cache')
+    if not env.get('GOTMPDIR'):
+        env['GOTMPDIR'] = tempfile.gettempdir()
     return env
 
 
@@ -348,8 +406,10 @@ def _compile_go_code(code: str, func_name: str, cache_dir: str = None,
     os.makedirs(cache_dir, exist_ok=True)
 
     # 生成唯一文件名（基于代码 MD5）
-    code_hash = hashlib.md5(code.encode('utf-8')).hexdigest()[:12]
-    base_name = f'go_{func_name}_{code_hash}'
+    # 构建标志纳入缓存键：2026-12-14 修 cgo 产物加载失败（见 _GO_LDFLAGS 注释），
+    # 旧缓存里的坏 DLL 不能命中。
+    code_hash = hashlib.md5((code + '|' + _GO_LDFLAGS).encode('utf-8')).hexdigest()[:12]
+    base_name = f'go_{func_name}_{code_hash}_{_GO_CACHE_TAG}'
     src_path = os.path.join(cache_dir, f'{base_name}.go')
     ext = _shared_lib_ext()
     so_path = os.path.join(cache_dir, f'{base_name}{ext}')
@@ -368,6 +428,7 @@ def _compile_go_code(code: str, func_name: str, cache_dir: str = None,
     compile_cmd = [
         _GO_PATH, 'build',
         '-buildmode=c-shared',
+        '-ldflags', _GO_LDFLAGS,
         '-o', so_path,
         src_rel,
     ]
@@ -467,7 +528,7 @@ def _call_go_function(so_path: str, func_name: str, args: tuple,
                     c_value = str(value).encode('utf-8')
                 c_args.append(c_value)
                 c_argtypes.append(ctypes.c_char_p)
-            elif go_t == 'C.bool':
+            elif go_t == _GO_BOOL:
                 c_args.append(ctypes.c_bool(bool(value)))
                 c_argtypes.append(ctypes.c_bool)
             elif go_t in ('C.float',):
@@ -742,6 +803,16 @@ class GoBridge(LangBridge):
 
     name = 'go'
     file_ext = '.go'
+
+    def get_cache_key(self, code: str, func_name: str) -> str:
+        """缓存键纳入构建配方（2026-12-14）：`-s -w` 之前的产物结构非法
+        （LoadLibrary WinError 193），必须整体失效——否则已踩坑机器会持续
+        命中旧坏 DLL（基类默认只按 code md5，改编译标志后键不变）。
+        """
+        import hashlib as _h
+        digest = _h.md5((code + '|' + _GO_LDFLAGS + '|' + _GO_CACHE_TAG)
+                        .encode('utf-8')).hexdigest()
+        return '%s_%s' % (func_name, digest)
     lib_ext = '.dll' if _IS_WINDOWS else ('.dylib' if _IS_MACOS else '.so')
     lang_type = LangType.COMPILED
 
@@ -901,7 +972,9 @@ func {spec.name}({params_str}){ret_signature} {{{indented_body}}}'''
         else:
             ext = _shared_lib_ext()
             output_path = os.path.join(output_dir, f'{project_name}{ext}')
-            compile_cmd = [_GO_PATH, 'build', '-buildmode=c-shared', '-o', output_path, './...']
+            # 与单函数路径同配方：去调试节，否则产物结构非法（LoadLibrary 193）
+            compile_cmd = [_GO_PATH, 'build', '-buildmode=c-shared',
+                           '-ldflags', _GO_LDFLAGS, '-o', output_path, './...']
 
         result = _run_cmd_timeout(
             compile_cmd,
@@ -926,7 +999,7 @@ func {spec.name}({params_str}){ret_signature} {{{indented_body}}}'''
         param_go_types = []
         for arg in args:
             if isinstance(arg, bool):
-                param_go_types.append('C.bool')
+                param_go_types.append(_GO_BOOL)
             elif isinstance(arg, int):
                 param_go_types.append('C.longlong')
             elif isinstance(arg, float):

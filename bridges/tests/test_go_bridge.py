@@ -49,7 +49,7 @@ class TestTypeMapping:
         assert PY_TO_GO_TYPE[int] == 'C.longlong'
         assert PY_TO_GO_TYPE[float] == 'C.double'
         assert PY_TO_GO_TYPE[str] == '*C.char'
-        assert PY_TO_GO_TYPE[bool] == 'C.bool'
+        assert PY_TO_GO_TYPE[bool] == 'C._Bool'  # 2026-12-14：cgo 布尔是 _Bool
         assert PY_TO_GO_TYPE[bytes] == 'unsafe.Pointer'
         assert PY_TO_GO_TYPE[list] == 'unsafe.Pointer'
 
@@ -57,7 +57,7 @@ class TestTypeMapping:
         """GO_TO_CTYPES 到 ctypes 映射"""
         assert GO_TO_CTYPES['C.longlong'] is ctypes.c_int64
         assert GO_TO_CTYPES['C.double'] is ctypes.c_double
-        assert GO_TO_CTYPES['C.bool'] is ctypes.c_bool
+        assert GO_TO_CTYPES['C._Bool'] is ctypes.c_bool  # cgo 布尔名是 _Bool
         assert GO_TO_CTYPES['*C.char'] is ctypes.c_char_p
         assert GO_TO_CTYPES['unsafe.Pointer'] is ctypes.c_void_p
         assert GO_TO_CTYPES['C.void'] is None
@@ -67,7 +67,7 @@ class TestTypeMapping:
         """get_go_type() 对 Python 类型的映射"""
         assert get_go_type(int) == 'C.longlong'
         assert get_go_type(float) == 'C.double'
-        assert get_go_type(bool) == 'C.bool'
+        assert get_go_type(bool) == 'C._Bool'
         assert get_go_type(str) == '*C.char'
         assert get_go_type(type(None)) == 'C.void'
 
@@ -78,7 +78,7 @@ class TestTypeMapping:
         assert get_go_type('float') == 'C.double'
         assert get_go_type('float64') == 'C.double'
         assert get_go_type('string') == '*C.char'
-        assert get_go_type('bool') == 'C.bool'
+        assert get_go_type('bool') == 'C._Bool'
         assert get_go_type('void') == 'C.void'
         assert get_go_type('none') == 'C.void'
 
@@ -91,7 +91,7 @@ class TestTypeMapping:
         assert infer_go_argtypes([1, 2, 3]) == ['C.longlong', 'C.longlong', 'C.longlong']
         assert infer_go_argtypes([1.0, 2.0]) == ['C.double', 'C.double']
         assert infer_go_argtypes(['hello', 'world']) == ['*C.char', '*C.char']
-        assert infer_go_argtypes([True, False]) == ['C.bool', 'C.bool']
+        assert infer_go_argtypes([True, False]) == ['C._Bool', 'C._Bool']
         assert infer_go_argtypes([b'bytes']) == ['unsafe.Pointer']
         assert infer_go_argtypes([[1, 2, 3]]) == ['unsafe.Pointer']
 
@@ -274,7 +274,7 @@ class TestGoDecorator:
         """测试布尔返回值"""
         @go
         def is_positive(n: int) -> bool:
-            return "return C.bool(int64(n) > 0)"
+            return "return C._Bool(int64(n) > 0)"  # cgo: 布尔是 _Bool
 
         assert is_positive(5) is True
         assert is_positive(-1) is False
@@ -393,3 +393,50 @@ class TestGoFallback:
 
         result = bad_func(5)
         assert result == 500, f"期望 500，实际 {result}"
+
+# ============================================================================
+# R120（2026-12-14）cgo 工具链修复回归
+# ============================================================================
+
+class TestCgoToolchain:
+    """CC 发现/环境构建 + 端到端加载（WinError 193 双坑回归）。"""
+
+    def test_find_c_compiler_returns_existing_path(self):
+        from vools.bridge.go.compiler import _find_c_compiler
+        cc = _find_c_compiler()
+        import os, shutil
+        assert os.path.isfile(cc) or shutil.which(cc), 'CC 必须是真实存在或 PATH 可解析'
+
+    def test_build_env_sets_gocache_when_absent(self, monkeypatch):
+        import os
+        from vools.bridge.go.compiler import _build_env_with_cc
+        monkeypatch.delenv('GOCACHE', raising=False)
+        monkeypatch.delenv('GOTMPDIR', raising=False)
+        env = _build_env_with_cc()
+        assert env.get('GOCACHE'), 'GOCACHE 必须兜底（否则 go build 直接失败）'
+        assert env.get('GOTMPDIR')
+        assert env.get('CC')
+
+    def test_cc_quoted_when_path_has_space(self, monkeypatch):
+        import vools.bridge.go.compiler as C
+        monkeypatch.setattr(C, '_find_c_compiler',
+                            lambda: r'C:\Program Files\mingw64\bin\gcc.exe')
+        env = C._build_env_with_cc()
+        assert env['CC'].startswith('"') and env['CC'].endswith('"'), \
+            r'带空格的 CC 必须加引号（否则 cgo 截断成 C:\Program）'
+
+    def test_cache_key_includes_build_recipe(self):
+        """构建配方变化必须换缓存键——否则旧的坏 DLL 会一直被命中。"""
+        from vools.bridge.go.compiler import GoBridge
+        b = GoBridge()
+        k1 = b.get_cache_key('package main', 'f')
+        assert k1 != 'f_' + __import__('hashlib').md5(b'package main').hexdigest(), \
+            '缓存键必须纳入 -s -w/配方 tag'
+
+    @pytest.mark.skipif(not go_compiler_available(), reason='Go 工具链不可用')
+    def test_go_add_end_to_end(self):
+        """端到端：编译并加载（覆盖 CC 发现 + -s -w 产物可加载）。"""
+        @go
+        def add(a: int, b: int) -> int:
+            return "return a + b"
+        assert add(2, 3) == 5
