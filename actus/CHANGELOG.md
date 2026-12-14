@@ -8,6 +8,22 @@
 
 ## [Unreleased]
 
+### ✅ 2026-12-14：R123 — 说明书随包分发（skills/MCP 指南进 wheel + `actus docs`）
+
+- **问题**：`skills/actus/SKILL.md` 与 `docs/MCP_MOUNT.md` 在包外——`pip install
+  vools-actus` 的宿主拿不到任何使用说明（技能安装器也无从取路径）。
+- **修法**：单一真源移入包内 `vools/actus/resources/`（`MCP_MOUNT.md` +
+  `skills/actus/SKILL.md`），`package-data` 收录；新增 CLI：
+
+  ```bash
+  actus docs mount          # 打印挂载指南
+  actus docs skill          # 打印宿主无关动作技能
+  actus docs skill --path   # 只打印绝对路径（技能安装器用）
+  ```
+
+- **验收**：`tests/test_docs_resources_r123.py` **4 passed**（资源存在/内容特征/
+  打印正文/--path 只给路径）；wheel 解包核验资源文件在包内。
+
 ### ✅ 2026-12-14：R122 — SSE 传输验收并重写（多客户端会话隔离）
 
 - **旧实现两处致命问题（实测）**：① 单线程 `HTTPServer`——GET /sse 长连接

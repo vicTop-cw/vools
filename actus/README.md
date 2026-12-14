@@ -2,7 +2,7 @@
 
 工作流自动化与动作编排引擎，提供动作数据模型、执行器、工作流调度、注册表、密钥管理、信任决策、安全扫描、沙箱环境等核心功能。
 
-> **当前版本 0.11.1** —— 变更详情见 [CHANGELOG.md](CHANGELOG.md)。
+> **当前版本 0.11.2** —— 变更详情见 [CHANGELOG.md](CHANGELOG.md)。
 > 本版主题是「门禁收口 + 发布面收敛」：R105 审计补测 141 用例、公开覆盖真实 100%
 > （R110 收敛降级 10 个 API 候选）、整段连续门禁跑通（R115 wsl SIGTERM 修复 +
 > R116 惰性 import 深化）、CLI 冷启动优化（R114 诊断 + actus_fast.sh），
@@ -31,8 +31,15 @@ actus config generic --repo-root D:/path/to/Actus   # 指向自己的动作仓
 ```
 
 把输出的 `mcpServers` 段粘进宿主 MCP 配置即可；动作会被动态映射为 `actus_*`
-工具（2026-12-12 实测 195 个）。详见 [docs/MCP_MOUNT.md](docs/MCP_MOUNT.md)，
-宿主无关的使用说明见 [skills/actus/SKILL.md](skills/actus/SKILL.md)。
+工具（2026-12-12 实测 195 个）。
+
+**说明书随包分发**（pip 装完即可取，不必找仓库）：
+
+```bash
+actus docs mount          # MCP 挂载指南（各宿主位置、自检三步、SSE 用法）
+actus docs skill          # 宿主无关的动作使用技能（发现→检查→执行→读结果）
+actus docs skill --path   # 只给绝对路径（技能安装器复制用）
+```
 
 ## 资源与路径（开发必读）
 
@@ -241,7 +248,7 @@ print("Hello from Actus!")
 
 ```bash
 # 版本与帮助
-actus --version                # actus 0.11.1
+actus --version                # actus 0.11.2
 actus                          # 无子命令时打印用法（退出码 2）
 
 # 执行动作（<target> 支持六种形态，见下）

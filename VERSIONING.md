@@ -24,7 +24,7 @@
 |---|---|---|---|
 | vools | 0.9.1 | 0.9.0 | 0.9.1 含 vsql 工程级入口/F9/emit 导出器，本次补发 |
 | vools-xl | 0.9.1 | 0.9.0 | 0.9.1 含 pythonic 便捷层 + AI 高频 API，本次补发 |
-| vools-actus | 0.11.1 | 0.11.1 | 0.11.0 pack/inspect/install/demo 语义化/MCP config 修复；0.11.1 SSE 传输重写（多会话隔离） |
+| vools-actus | 0.11.2 | 0.11.2 | 0.11.1 SSE 重写；0.11.2 说明书随包（resources/ + `actus docs skill|mount`） |
 | vools-bridges | 0.9.2 | 0.9.2 | 0.9.1 Go 桥 cgo 修复；0.9.2 探测层性能（include_wsl 透传、WSL 批量预检/TTL 缓存、VOOLS_WSL_FALLBACK 开关） |
 | vools-pyk | 0.9.1 | 0.9.1 | 已在售 |
 

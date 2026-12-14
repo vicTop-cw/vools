@@ -262,6 +262,12 @@ def _build_parser():
                           help='目标 AI 客户端类型')
     p_config.add_argument('--repo-root', help='动作仓库根（ACTUS_REPO_ROOT）')
 
+    p_docs = sub.add_parser('docs', help='打印随包 AI 说明书（skill / mount）')
+    p_docs.add_argument('name', choices=['skill', 'mount'],
+                        help='skill=动作使用技能；mount=MCP 挂载指南')
+    p_docs.add_argument('--path', action='store_true',
+                        help='只打印文件绝对路径（供技能安装器复制）')
+
     p_scaffold = sub.add_parser('scaffold', help='AI：根据自然语言描述生成动作骨架')
     p_scaffold.add_argument('description', help='动作用途的自然语言描述')
     p_scaffold.add_argument('--id', dest='action_id', help='指定动作 id（缺省自动生成）')
@@ -1066,6 +1072,9 @@ def _dispatch(args) -> int:
     if args.command == 'config':
         return _gen_config(args.client, getattr(args, 'repo_root', None))
 
+    if args.command == 'docs':
+        return _cmd_docs(args)
+
     if args.command == 'scaffold':
         from vools.actus.scaffold import scaffold_action
         from vools.actus.errors import ActionError
@@ -1814,6 +1823,35 @@ def _dispatch_artifacts(args) -> int:
         _out({'status': 'failed', 'error': {'code': 'invalid_command',
                                             'message': 'artifacts 子命令: list/cleanup'}})
         return 2
+
+
+_DOC_RESOURCES = {
+    'skill': ('resources', 'skills', 'actus', 'SKILL.md'),
+    'mount': ('resources', 'MCP_MOUNT.md'),
+}
+
+
+def _doc_resource_path(name: str) -> str:
+    """随包说明书的绝对路径（`actus docs --path` 与 `_cmd_docs` 共用）。"""
+    import os as _os
+    parts = _DOC_RESOURCES[name]
+    return _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), *parts)
+
+
+def _cmd_docs(args) -> int:
+    """`actus docs skill|mount [--path]`：输出随包 AI 说明书。"""
+    path = _doc_resource_path(args.name)
+    if not os.path.isfile(path):
+        _out({'status': 'failed', 'error': {
+            'code': 'internal',
+            'message': '随包说明书缺失：%s（安装不完整？）' % path}})
+        return 1
+    if getattr(args, 'path', False):
+        print(path)
+        return 0
+    with open(path, encoding='utf-8') as f:
+        sys.stdout.write(f.read())
+    return 0
 
 
 def _gen_config(client: str, repo_root: str = None) -> int:
