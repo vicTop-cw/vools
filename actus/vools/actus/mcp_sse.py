@@ -1,27 +1,33 @@
 """MCP SSE transport（docs/10 §A.1）：零依赖 stdlib http.server 实现。
 
 SSE 模式让浏览器 / 远程 AI 客户端通过 HTTP 长连接接入 Actus：
-- GET  /sse    → 建立 SSE 流，推送 server→client 消息
-- POST /message → 接收 client→server 请求，同步返回 JSON-RPC 响应
+- GET  /sse    → 建立 SSE 流；首帧 `event: endpoint` + `data: /message?session_id=...`
+- POST /message?session_id=... → 接收 client→server JSON-RPC，响应推回该会话的 SSE 流
 
-零新增依赖：基于 http.server.BaseHTTPRequestHandler + threading 异步写 SSE。
+2026-12-14 重写（SSE 验收发现两处致命问题）：
+1. 旧实现用单线程 `HTTPServer`——GET /sse 长连接会**阻塞整个 server**，
+   任何 POST 都拿不到响应（实测 6s 超时）；
+2. 旧实现 endpoint 帧写的是 `message: /message`，不是 MCP SSE 规范的
+   `data: ...`，标准客户端解析不到 endpoint；
+3. 旧实现全局单 writer + 单 MCPServer——多客户端==串话。
+现：`ThreadingHTTPServer`（连接级线程）+ **每连接独立会话**
+（writer + MCPServer），POST 按 session_id 路由。
+
 与 stdio 版共用 MCPServer.handle() 逻辑，仅 I/O 适配层不同。
 """
 
-# 注意（2026-10-17 寻虫 BUG-72）：曾列着 'MCPServerSSE' —— 全文件从未定义这个
-# 名字（本模块实际提供 SSEServerHandler + serve_sse；stdio 版 MCPServer 在
-# mcp_server.py，本模块没有 import 它）。空头名让
-# `from vools.actus.mcp_sse import *` 直接抛 AttributeError，两个真名字一并拿不到。
-# 要暴露 stdio 版请显式 import 后再列名。
 __all__ = ['SSEServerHandler', 'serve_sse']
 
 import json
 import threading
 import time
-from http.server import HTTPServer, BaseHTTPRequestHandler
-from io import BytesIO
+import uuid
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from urllib.parse import urlparse, parse_qs
 
 from .mcp_server import MCPServer
+
+_NL = chr(10)
 
 
 class _SseWriter:
@@ -54,19 +60,47 @@ class _SseWriter:
 
 
 class SSEServerHandler(BaseHTTPRequestHandler):
-    """HTTP request handler for MCP SSE transport."""
+    """HTTP request handler for MCP SSE transport（每连接一个会话）。"""
 
-    # 类属性：由 serve_sse 注入
-    sse_writer: _SseWriter = None
-    mcp_server: MCPServer = None
+    # 类级注册表（由 serve_sse 生命周期管理；会话在连接建立/断开时增删）
+    sessions = {}          # session_id -> _SseWriter
+    mcp_servers = {}       # session_id -> MCPServer
+    sessions_lock = threading.Lock()
 
     def log_message(self, format, *args):
         """静默日志，避免污染 stderr。"""
         pass
 
+    # ── 会话管理 ────────────────────────────────────────────────
+
+    @classmethod
+    def _new_session(cls):
+        sid = uuid.uuid4().hex
+        writer = _SseWriter()
+        with cls.sessions_lock:
+            cls.sessions[sid] = writer
+            cls.mcp_servers[sid] = MCPServer()
+        return sid, writer
+
+    @classmethod
+    def _drop_session(cls, sid):
+        with cls.sessions_lock:
+            cls.sessions.pop(sid, None)
+            cls.mcp_servers.pop(sid, None)
+
+    def _resolve_session(self, sid):
+        with self.sessions_lock:
+            if sid and sid in self.sessions:
+                return sid
+            if len(self.sessions) == 1:
+                return next(iter(self.sessions))
+        return None
+
+    # ── GET /sse ──────────────────────────────────────────────
+
     def do_GET(self):
-        """GET /sse：建立 SSE 长连接。"""
-        if self.path != '/sse':
+        """GET /sse：建立 SSE 长连接（首帧下发本会话 endpoint）。"""
+        if urlparse(self.path).path != '/sse':
             self.send_error(404, 'Not Found')
             return
 
@@ -77,62 +111,88 @@ class SSEServerHandler(BaseHTTPRequestHandler):
         self.send_header('Access-Control-Allow-Origin', '*')
         self.end_headers()
 
-        # 推送 endpoint 事件
-        endpoint_msg = f'event: endpoint\nmessage: /message\n\n'
+        sid, writer = self._new_session()
+        # MCP SSE 规范：event: endpoint / data: <post-uri>（旧实现写 message:，
+        # 标准客户端解析不到 endpoint）
+        endpoint = 'event: endpoint' + _NL + 'data: /message?session_id=' + sid + _NL + _NL
         try:
-            self.wfile.write(endpoint_msg.encode('utf-8'))
+            self.wfile.write(endpoint.encode('utf-8'))
             self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
+            self._drop_session(sid)
             return
 
-        # 持续轮询推送消息
         while True:
-            batch = self.sse_writer.read_batch(timeout=30.0)
+            batch = writer.read_batch(timeout=30.0)
             for data in batch:
                 try:
-                    # SSE 格式：每条消息以 \n\n 分隔，data: 前缀
-                    for line in data.decode('utf-8').split('\n'):
+                    text = data.decode('utf-8', 'replace')
+                    # 多行 JSON 需逐行 `data:` 前缀，否则客户端按行截断解析失败
+                    for line in text.split(_NL):
                         if line:
-                            self.wfile.write(f'data: {line}\n'.encode('utf-8'))
-                    self.wfile.write(b'\n')
+                            self.wfile.write(('data: ' + line + _NL).encode('utf-8'))
+                    self.wfile.write(_NL.encode('utf-8'))
                     self.wfile.flush()
                 except (BrokenPipeError, ConnectionResetError):
+                    self._drop_session(sid)
                     return
             # 心跳：定期发送注释保持连接
             try:
-                self.wfile.write(b': heartbeat\n\n')
+                self.wfile.write((': heartbeat' + _NL + _NL).encode('utf-8'))
                 self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError):
+                self._drop_session(sid)
                 return
 
+    # ── POST /message ─────────────────────────────────────────
+
     def do_POST(self):
-        """POST /message：接收 client 请求，转发给 MCP server，响应入 SSE 队列。"""
-        if self.path != '/message':
+        """POST /message：接收 client 请求，路由到会话，响应推 SSE 队列。"""
+        parsed = urlparse(self.path)
+        if parsed.path != '/message':
             self.send_error(404, 'Not Found')
             return
 
+        qs = parse_qs(parsed.query or '')
+        want = (qs.get('session_id') or [None])[0]
+        sid = self._resolve_session(want)
+        if sid is None:
+            payload = {'jsonrpc': '2.0', 'id': None, 'error': {
+                'code': -32000,
+                'message': 'no active SSE session (open GET /sse first, '
+                           'or pass ?session_id=)'}}
+            body = json.dumps(payload).encode('utf-8')
+            self.send_response(409)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
         content_length = int(self.headers.get('Content-Length', 0))
-        body = self.rfile.read(content_length)
+        raw = self.rfile.read(content_length)
 
         try:
-            msg = json.loads(body.decode('utf-8'))
-        except (json.JSONDecodeError, UnicodeDecodeError) as e:
-            response = {'jsonrpc': '2.0', 'id': None, 'error': {
-                'code': -32700, 'message': f'Parse error: {e}'}}
-            self.sse_writer.write(json.dumps(response).encode('utf-8'))
+            msg = json.loads(raw.decode('utf-8'))
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            error_payload = {'jsonrpc': '2.0', 'id': None,
+                             'error': {'code': -32700,
+                                       'message': 'Parse error: %s' % (exc,)}}
+            self.sessions[sid].write(json.dumps(error_payload).encode('utf-8'))
             self.send_response(200)
             self.send_header('Content-Type', 'text/plain')
             self.end_headers()
+            self.wfile.write(b'OK')
             return
 
-        # 使用 MCP server 处理请求
-        response = self.mcp_server.handle(msg)
+        server = self.mcp_servers.get(sid)
+        response = server.handle(msg) if server is not None else None
 
         if response is not None:
-            # 推入 SSE 队列
-            self.sse_writer.write(json.dumps(response).encode('utf-8'))
+            self.sessions[sid].write(json.dumps(
+                response, ensure_ascii=False).encode('utf-8'))
 
-        # POST 返回 200 OK（响应通过 SSE 流推送）
+        # POST 返回 200 OK（JSON-RPC 响应通过 SSE 流推送）
         self.send_response(200)
         self.send_header('Content-Type', 'text/plain')
         self.send_header('Access-Control-Allow-Origin', '*')
@@ -140,7 +200,7 @@ class SSEServerHandler(BaseHTTPRequestHandler):
         self.wfile.write(b'OK')
 
     def do_OPTIONS(self):
-        """CORS preflight."""
+        """CORS preflight。"""
         self.send_response(200)
         self.send_header('Access-Control-Allow-Origin', '*')
         self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
@@ -149,21 +209,22 @@ class SSEServerHandler(BaseHTTPRequestHandler):
 
 
 def serve_sse(host: str = '127.0.0.1', port: int = 8765) -> None:
-    """启动 MCP SSE server（docs/10 §A.1）。"""
-    writer = _SseWriter()
-    server = MCPServer()
-    SSEServerHandler.sse_writer = writer
-    SSEServerHandler.mcp_server = server
+    """启动 MCP SSE server（docs/10 §A.1）。
 
-    httpd = HTTPServer((host, port), SSEServerHandler)
-    print(f'Actus MCP SSE server listening on http://{host}:{port}/sse', flush=True)
-    print(f'  POST messages to http://{host}:{port}/message', flush=True)
+    `ThreadingHTTPServer`：SSE 长连接占住一个线程，其余请求（POST/新连接）
+    并行处理——单线程 HTTPServer 下 POST 会被长连接饿死（2026-12-14 实测）。
+    """
+    httpd = ThreadingHTTPServer((host, port), SSEServerHandler)
+    print('Actus MCP SSE server listening on http://%s:%d/sse' % (host, port),
+          flush=True)
+    print('  POST messages to http://%s:%d/message?session_id=...' % (host, port),
+          flush=True)
     print('  Press Ctrl+C to stop.', flush=True)
 
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
-        print('\nShutting down SSE server...', flush=True)
+        print(_NL + 'Shutting down SSE server...', flush=True)
         httpd.shutdown()
 
 

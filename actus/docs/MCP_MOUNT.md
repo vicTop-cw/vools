@@ -60,5 +60,9 @@ PYTHONPATH="<vools>;<vools>/actus" ACTUS_REPO_ROOT="<你的 Actus>" \
 - `actus config` 输出的 `PYTHONPATH` 绑定**当前解释器所在仓**；宿主机器若用
   另一套 Python，需把两处路径改到该机上的 vools/actus 检出位置；
 - Hermes 在 WSL 内运行时 Windows 路径需 `/mnt/e/...` 映射；
-- stdio 之外的 SSE 传输：`actus mcp --transport sse --port 8765`（多客户端共享
-  一个 server 时用；本轮验收只覆盖 stdio）。
+- **SSE 传输（已验收，0.11.1）**：`actus mcp --transport sse --port 8765`，
+  浏览器/远程客户端走 HTTP 长连接，适合多客户端共享一个 server。
+  协议流（MCP SSE）：`GET /sse` → 首帧 `event: endpoint` + `data: /message?session_id=<id>`；
+  之后 `POST /message?session_id=<id>` 发 JSON-RPC，响应从该会话的 SSE 流回来。
+  **每个连接独立会话**（writer + MCPServer），互不串话；无会话 POST 返回 409。
+  实测：双客户端各 195 工具、`tools/call` 长任务转后台后 `actus_status` 轮询 ok。

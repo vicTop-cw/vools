@@ -8,6 +8,20 @@
 
 ## [Unreleased]
 
+### ✅ 2026-12-14：R122 — SSE 传输验收并重写（多客户端会话隔离）
+
+- **旧实现两处致命问题（实测）**：① 单线程 `HTTPServer`——GET /sse 长连接
+  存活期间 POST 全被饿死（实测 6s 超时）；② endpoint 首帧写 `message: /message`
+  不是 MCP SSE 规范的 `data: <uri>`，标准客户端解析不到；③ 全局单 writer +
+  单 MCPServer，多客户端串话。
+- **重写**：`ThreadingHTTPServer`（连接级线程）+ **每连接独立会话**
+  （`_SseWriter` + `MCPServer`，`session_id` 路由）+ 规范 endpoint 帧 + 多行
+  JSON 逐行 `data:` 前缀 + 心跳注释 + 断连会话清理；无会话 POST 返回 409。
+- **验收（实测）**：双客户端各自 initialize/tools/list 互不串话（各 2 条消息、
+  195 工具）；`tools/call actus_wordcount` 返回异步任务；新增
+  `tests/test_mcp_sse_r122.py` **5 passed**（endpoint 规范 / 长连接下 POST 即时 /
+  tools/list / 双会话隔离 / 无会话 409）。
+
 ### ✅ 2026-12-12：R119 — MCP 挂载样板重写（任何 AI 宿主两步接入）+ 通用技能态
 
 - **修复 `actus config` 三处致命错**（旧实现输出贴进宿主必启动失败）：
