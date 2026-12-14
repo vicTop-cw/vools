@@ -411,8 +411,10 @@ def resolve_compiler(lang: str) -> Optional[str]:
             if found and os.path.exists(found):
                 return found
 
-    # 7. WSL 回退
-    if _IS_WINDOWS and spec.commands:
+    # 7. WSL 回退（逐命令探测由 core.wsl.check_wsl_command 内部缓存：
+    #    命中恒缓存 / 未命中 60s TTL）。可用环境变量 VOOLS_WSL_FALLBACK=0 关闭，
+    #    让纯本机场景（AI 第一步「有哪些语言可用」）完全免付 WSL 冷启动。
+    if _IS_WINDOWS and spec.commands and             os.environ.get('VOOLS_WSL_FALLBACK', '1') != '0':
         try:
             from .core.wsl import check_wsl_command
             for cmd in spec.commands:

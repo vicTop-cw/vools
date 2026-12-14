@@ -39,6 +39,10 @@ _IS_MACOS = platform.system() == 'Darwin'
 # 标记为「未探测」并立即返回，保证调用方总能拿到结果。
 WSL_PROBE_BUDGET_SECONDS = 90
 
+# `probe_all_wsl` 结果 TTL 缓存（键 = (语言元组,) 或 None；值 = (ts, reports)）。
+_ALL_WSL_REPORT_CACHE: Dict[Any, Any] = {}
+_ALL_WSL_REPORT_CACHE_TTL = 300.0
+
 # 本机探测结果的进程级缓存：key=(lang, host) -> LanguageStatus。
 # 单语言探测含 PATH 查询 + 版本命令 + WSL 回退（后者最贵），同一进程内
 # 结果稳定；而 discover_all / configure_from_discovery / manager.get_status
@@ -987,6 +991,9 @@ def probe_wsl(
     # 这里加总预算：超时就把剩余语言标记为未探测，保证调用方
     # 一定能拿到返回值而不是无限等下去。
     _remaining = []
+    # 2026-12-14：先做一次批量 `command -v` 预检——未安装的语言直接短路，
+    # 不再逐语言起 wsl 子进程（冷启动 31.8s → 预计 <5s）。
+    _which_map = _wsl_which_map(dist, languages) if _IS_WINDOWS else {}
     for _lang in languages:
         if time.time() > _wsl_budget_deadline:
             report.languages[_lang] = LanguageStatus(
@@ -996,6 +1003,16 @@ def probe_wsl(
                 error='WSL 探测超预算（{}s 内未完成），未探测'.format(
                     WSL_PROBE_BUDGET_SECONDS),
             )
+        elif _which_map and _lang not in _which_map and not (
+                LANGUAGE_PROBES.get(_lang, {}).get('wsl_shell_env')):
+            st = LanguageStatus(
+                name=_lang,
+                category=LANGUAGE_PROBES.get(_lang, {}).get('category', ''),
+                available=False,
+                error='WSL 未安装（批量预检未命中）',
+            )
+            _WSL_PROBE_CACHE[(_lang, dist)] = copy.deepcopy(st)
+            report.languages[_lang] = st
         else:
             _remaining.append(_lang)
     # 并行探测剩余语言：实测 wsl 子进程并行 6 路 ~3x 加速
@@ -1020,6 +1037,46 @@ def probe_wsl(
                 )
 
     return report
+
+
+def _wsl_which_map(dist: str, languages: List[str]) -> Dict[str, str]:
+    """一次 `wsl` 调用批量 `command -v`，返回 {lang: path}。
+
+    2026-12-14：旧实现每门语言各起一次 `wsl -- which X`（27 门 × 1-5s，
+    冷启动实测 `probe_all_wsl` 31.8s）。把「有没有」预检压成单次 bash，
+    未安装的语言直接短路，不再为它们付逐语言子进程代价。
+
+    返回空 dict 表示**批量预检本身失败**（调用方应回退到逐语言探测）。
+    """
+    pairs = []
+    for lang in languages:
+        cfg = LANGUAGE_PROBES.get(lang) or {}
+        if cfg.get('wsl_shell_env'):
+            # 走 shell 环境注入的语言（PATH 需 source 后才可见）不能靠裸
+            # command -v 预检，由调用方按老路探测。
+            continue
+        for c in cfg.get('commands', []):
+            safe = ''.join(ch for ch in str(c) if ch.isalnum() or ch in '._+-')
+            if safe:
+                pairs.append((lang, safe))
+    if not pairs:
+        return {}
+    lines = [
+        "p=$(command -v %s 2>/dev/null); [ -n \"$p\" ] && echo 'V|%s|%s|'\"$p\"" % (c, lang, c)
+        for lang, c in pairs
+    ]
+    try:
+        r = _run_cmd_timeout(['wsl', '-d', dist, '--', 'bash', '-c', '; '.join(lines)],
+                             timeout=10)
+    except Exception:
+        return {}
+    out = (r.stdout or b'').decode('utf-8', errors='ignore')
+    mapping: Dict[str, str] = {}
+    for ln in out.splitlines():
+        parts = ln.split('|')
+        if len(parts) >= 4 and parts[0] == 'V':
+            mapping.setdefault(parts[1], parts[3].strip())
+    return mapping
 
 
 def _probe_one_wsl_parallel(lang: str, dist: str) -> LanguageStatus:
@@ -1596,6 +1653,12 @@ def probe_all_wsl(languages: Optional[List[str]] = None) -> List[ProbeReport]:
         各发行版的探测报告列表
     """
     reports = []
+    # 进程级 TTL 缓存（2026-12-14）：`discover_all` / `get_discovery_report` 会
+    # 反复调本函数，WSL 冷探测 ~18s，重复调用应命中缓存。
+    _cache_key = tuple(sorted(languages)) if languages else None
+    _cached = _ALL_WSL_REPORT_CACHE.get(_cache_key)
+    if _cached is not None and time.time() - _cached[0] < _ALL_WSL_REPORT_CACHE_TTL:
+        return copy.deepcopy(_cached[1])
     distros = list_wsl_distributions()
     deadline = time.time() + WSL_PROBE_BUDGET_SECONDS
     for dist in distros:
@@ -1606,6 +1669,7 @@ def probe_all_wsl(languages: Optional[List[str]] = None) -> List[ProbeReport]:
             reports.append(report)
         except Exception as e:
             pass
+    _ALL_WSL_REPORT_CACHE[_cache_key] = (time.time(), copy.deepcopy(reports))
     return reports
 
 
@@ -1613,6 +1677,7 @@ def probe_with_extra_paths(
     languages: Optional[List[str]] = None,
     extra_paths: Optional[Dict[str, List[str]]] = None,
     use_common_paths: bool = True,
+    include_wsl: bool = True,
 ) -> ProbeReport:
     """
     增强版环境探测：自动展开通配符路径 + 注册表搜索 + 常见安装路径搜索
@@ -1675,7 +1740,9 @@ def probe_with_extra_paths(
     report = probe_environment(languages=languages, extra_env=all_extra_env)
 
     # 7. Windows 上本地未探测到的语言回退到 WSL
-    if _IS_WINDOWS:
+    #    include_wsl=False 时**必须**跳过：否则 discover_local 仍要付 ~30s 的
+    #    WSL 探测代价（语义 bug，2026-12-14 修）。
+    if _IS_WINDOWS and include_wsl:
         missing = [lang for lang, st in report.languages.items()
                    if not st.available and (languages is None or lang in languages)]
         if missing:

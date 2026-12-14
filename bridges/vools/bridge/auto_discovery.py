@@ -70,7 +70,10 @@ def discover_all(
     }
 
     # 1. 本机探测
-    local_report = probe.probe_with_extra_paths(languages=languages)
+    # 本机探测不做内部 WSL 回退：WSL 由下面的第 2 步显式处理（避免重复探测，
+    # 2026-12-14 去重——旧实现同一轮 discover_all 做两次 WSL 扫描 ~36s）。
+    local_report = probe.probe_with_extra_paths(languages=languages,
+                                               include_wsl=False)
     result['local'] = local_report
     result['discovered']['local'] = local_report.available_languages()
 

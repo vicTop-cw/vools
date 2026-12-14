@@ -28,6 +28,21 @@ if ts_compiler_available():          # 每个语言都有同名 xxx_compiler_ava
 - 一次性探测全部语言：`vools.bridge.auto_discovery.discover_all(configure_manager=False)`
   ——**较重**（本机 180s 未返回），会话内只调一次并缓存结果；日常用单语言门禁即可。
 
+### 探测环境（第一步，别让它拖慢你）
+
+```python
+from vools.bridge import discover_local, discover_all
+
+discover_local(configure_manager=False)      # 仅本机：冷 ~3.4s，热 0.03s（进程级缓存）
+discover_all(configure_manager=False)        # 含 WSL：冷 ~22s，热 ~1.6s（TTL 300s）
+```
+
+- **只想知道本机有什么**：用 `discover_local()`——它**完全不打 WSL**；
+- WSL 探测贵且易受环境影响（非登录 shell PATH 不可见），两种降噪开关：
+  `discover_*(include_wsl=False)`，或环境变量 `VOOLS_WSL_FALLBACK=0`
+  （连 `resolve_compiler` 的 WSL 回退也一起关掉）；
+- 结果都有进程级缓存（本地按语言/环境签名，WSL 整批 TTL 300s），重复调用几乎零成本。
+
 ### 选型速查
 
 | 任务 | 用什么 |
