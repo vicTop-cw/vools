@@ -673,16 +673,24 @@ class TriggerEngine:
     """
 
     def __init__(self, executor: Callable, meta_dir: str = '',
-                 watch_root: Optional[str] = None):
+                 watch_root: Optional[str] = None,
+                 webhook_port: Optional[int] = None,
+                 webhook_host: Optional[str] = None):
         """
         参数:
             executor: 回调函数 (trigger, event) -> None
             meta_dir: 仓库 _meta 目录。
             watch_root: watch 触发器允许的根（缺省 paths.repo_root()；#9）。
+            webhook_port: webhook 端口（2026-12-15 W4）。None = 沿用 8765
+                （向后兼容）；**0 必须原样透传** —— 表示由内核派端口，
+                写成 `port or 8765` 会把 0 吃掉（Actus 侧 web_vault 踩过）。
+            webhook_host: webhook 监听地址；None = 沿用 '0.0.0.0'。
         """
         self._executor = executor
         self._meta_dir = meta_dir
         self._watch_root = watch_root
+        self._webhook_port = webhook_port
+        self._webhook_host = webhook_host
         self._cron = CronScheduler()
         self._watcher = FileWatcher(watch_root=watch_root)
         self._hotkeys = HotkeyListener()
@@ -798,7 +806,14 @@ class TriggerEngine:
             return
         try:
             from .webhook_server import WebhookServer
-            self._webhooks = WebhookServer()
+            # 只为显式传入的参数构造 kwargs：None 走 WebhookServer 自己的缺省
+            # （8765 / '0.0.0.0'），保持向后兼容；port=0 原样透传。
+            kwargs = {}
+            if self._webhook_port is not None:
+                kwargs['port'] = self._webhook_port
+            if self._webhook_host is not None:
+                kwargs['host'] = self._webhook_host
+            self._webhooks = WebhookServer(**kwargs)
             self._webhook_error = None
         except Exception as exc:
             # 依赖缺失时不阻断引擎，但**必须保留可读原因**：add_trigger 要用它

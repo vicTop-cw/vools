@@ -118,9 +118,18 @@ class WebhookServer:
             # 必然 TypeError，又被下面的 except-pass 吞掉，于是运行统计在 status() 里
             # 恒缺且无人报错。这里不再兜异常：读不到就让它响，别再静默降级。
             stats = self._receiver.stats.to_dict()
+        # 2026-12-15（W4）：运行中报**实际绑定端口**。port=0（内核派端口）时
+        # 配置值恒为 0，会让调用方无法拿到真实端口去回调（计划原假设
+        # "status 已是实际端口" 经实测不成立，此处订正）。
+        port = self._port
+        if self._running and self._receiver is not None:
+            srv = getattr(self._receiver, '_server', None)
+            addr = getattr(srv, 'server_address', None)
+            if addr and len(addr) >= 2:
+                port = addr[1]
         return {
             'webhooks': len(routes),
-            'port': self._port,
+            'port': port,
             'running': self._running,
             'routes': {et: t.action_id for et, t in routes.items()},
             **stats,

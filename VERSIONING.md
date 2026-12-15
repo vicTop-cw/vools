@@ -18,15 +18,17 @@
 3. 发布顺序：生态线先（vools / bridges / xl），引擎后（actus）——保证 actus
    上传时其依赖下限已在 PyPI 可得。
 
-## 当前版本对照（2026-12-14）
+## 当前版本对照（2026-12-15）
 
 | 包 | 当前版本 | PyPI 在售 | 说明 |
 |---|---|---|---|
-| vools | 0.9.1 | 0.9.0 | 0.9.1 含 vsql 工程级入口/F9/emit 导出器，本次补发 |
-| vools-xl | 0.9.1 | 0.9.0 | 0.9.1 含 pythonic 便捷层 + AI 高频 API，本次补发 |
-| vools-actus | 0.11.2 | 0.11.2 | 0.11.1 SSE 重写；0.11.2 说明书随包（resources/ + `actus docs skill|mount`） |
-| vools-bridges | 0.9.2 | 0.9.2 | 0.9.1 Go 桥 cgo 修复；0.9.2 探测层性能（include_wsl 透传、WSL 批量预检/TTL 缓存、VOOLS_WSL_FALLBACK 开关） |
-| vools-pyk | 0.9.1 | 0.9.1 | 已在售 |
+| **vools** | **0.9.2** | 0.9.1 | 0.9.2：extras 精确 pin → 下限（`vools[actus]` 不再把引擎降级） |
+| **vools-rx** | **0.9.1** | 0.9.0 | 0.9.1：键鼠钩子卸载契约 + 鼠标回调悬垂崩溃（`0xC000041D`）修复 |
+| **vools-actus** | **0.11.3** | 0.11.2 | 0.11.3：`GoRuntime` GOCACHE/GOTMPDIR 兜底 + `TriggerEngine.webhook_port` |
+| vools-bridges | 0.9.2 | 0.9.2 | 本轮不动（Go 桥已有兜底；W2 只是把同款搬到引擎路径） |
+| vools-xl | 0.9.1 | 0.9.1 | 本轮不动 |
+| vools-pyk | 0.9.1 | 0.9.1 | 本轮不动 |
 
-> 发布批次：2026-12-14 一次上线 vools 0.9.1 / vools-bridges 0.9.1 / vools-xl 0.9.1 /
-> vools-actus 0.11.0，四包 sha256 上传后回读一致（详见 `changelog/v0.9.1.md`）。
+> 发布批次（2026-12-15，计划 `PLAN_ecosystem_fix_20261215.md`）：**生态线先、引擎后**
+> —— `vools 0.9.2` → `vools-rx 0.9.1` → `vools-actus 0.11.3`。
+> `vools` 必须先上，否则 `vools[actus]>=0.9.2` 解析不到带新 extras 的元数据。

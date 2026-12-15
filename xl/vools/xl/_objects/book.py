@@ -1,4 +1,4 @@
-﻿"""Book 类 - 工作簿封装"""
+"""Book 类 - 工作簿封装"""
 from ctypes import c_int, c_uint, c_double, c_char_p, c_void_p, byref, POINTER
 from typing import Optional
 

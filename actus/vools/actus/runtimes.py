@@ -262,6 +262,29 @@ class NodeRuntime(RuntimeBackend):
                 pass
 
 
+def _build_go_env(base_env: Dict) -> Dict:
+    """Go 编译/执行的 env 兜底（PLAN_ecosystem_fix_20261215 §W2）。
+
+    缺 `GOCACHE` 且 `%LocalAppData%` 不可用时（精简容器、服务账号、
+    Loomy 会话等），`go build` 直接失败：
+    `build cache is required, but could not be located: GOCACHE is not defined
+     and %LocalAppData% is not defined`。
+
+    只补**缺省值**，不覆盖用户显式设置；不设 `CGO_ENABLED`（走纯 go build，
+    不是 cgo 桥；cgo 的 CC 处理见 bridges/vools/bridge/go/compiler.py）。
+
+    横向检查（2026-12-15 实测）：清空 HOME/USERPROFILE/APPDATA/LOCALAPPDATA 后
+    ``rustc --version`` / ``node -e 0`` / ``go version`` —— 仅 go 编译需要兜底，
+    其余运行时无此类硬依赖，故不在此处统一注入。
+    """
+    env = dict(base_env)
+    if not env.get('GOCACHE'):
+        env['GOCACHE'] = os.path.join(tempfile.gettempdir(), 'vools-go-cache')
+    if not env.get('GOTMPDIR'):
+        env['GOTMPDIR'] = tempfile.gettempdir()
+    return env
+
+
 class GoRuntime(RuntimeBackend):
     """Go 运行时（编译后执行）。"""
 
@@ -293,7 +316,7 @@ class GoRuntime(RuntimeBackend):
                 ['go', 'build', '-o', binary, go_file],
                 cwd=tmp_dir,
                 timeout=120,
-                env=env,
+                env=_build_go_env(env),
             )
             if build_proc.returncode != 0:
                 return '', f'编译失败:\n{build_proc.stderr}', build_proc.returncode

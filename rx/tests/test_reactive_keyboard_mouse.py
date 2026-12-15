@@ -458,3 +458,64 @@ def test_reactive_exports_keyboard_symbols():
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v", "--tb=short"])
+
+
+# ============================================================================
+# W3（2026-12-15）：卸载契约 + 回调对象持有
+# PLAN_ecosystem_fix_20261215 §W3 —— 旧实现两个缺陷：
+#   1. stop() 在调用方线程 UnhookWindowsHookEx（Win32 要求与安装线程同源）；
+#   2. 鼠标回调 `_HOOKPROC(...)` 内联临时对象，GC 后回调悬垂 →
+#      mouse-only 实测 5/5 `0xC0000005` / `0xC000041D`。
+# 本组锁住：handle 由安装线程清空、线程已退出、回调对象持续被持有、stop 幂等。
+# ============================================================================
+
+def _wait_hook(be, timeout=5.0):
+    """等安装线程把钩子装上（避免用 start 后的竞态当断言）。"""
+    import time as _t
+    deadline = _t.time() + timeout
+    while _t.time() < deadline:
+        if getattr(be, "_hook_handle", None):
+            return True
+        _t.sleep(0.05)
+    return False
+
+
+def _win32_backend(disp):
+    be = getattr(disp, "_backend", None)
+    if be is None or getattr(be, "name", "") != "win32":
+        pytest.skip("win32 backend unavailable in this environment")
+    return be
+
+
+def test_win32_keyboard_unload_contract():
+    kb = KeyboardDispatcher(filter_self=True)
+    be = _win32_backend(kb)
+    kb.start()
+    try:
+        assert _wait_hook(be), "钩子应已安装"
+        assert be._hook_proc is not None, "回调对象必须持引用（H3）"
+        assert be._thread is not None and be._thread.is_alive()
+    finally:
+        kb.stop()
+    # stop 只等线程；卸载在 _run 的 finally（安装线程）里完成
+    assert be._hook_handle is None
+    assert not be._thread.is_alive()
+    assert be._hook_proc is not None, "卸载后仍需持有回调对象（在途回调）"
+    kb.stop()  # 幂等：二次调用不抛、不重复 unhook
+
+
+def test_win32_mouse_unload_contract():
+    ms = MouseDispatcher(filter_self=True)
+    be = _win32_backend(ms)
+    ms.start()
+    try:
+        assert _wait_hook(be), "钩子应已安装"
+        assert be._hook_proc is not None, \
+            "回调对象必须持引用（旧实现在此行必红：内联临时对象被 GC）"
+        assert be._thread is not None and be._thread.is_alive()
+    finally:
+        ms.stop()
+    assert be._hook_handle is None
+    assert not be._thread.is_alive()
+    assert be._hook_proc is not None
+    ms.stop()

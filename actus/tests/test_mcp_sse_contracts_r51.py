@@ -1,17 +1,16 @@
 """mcp_sse.py 契约测试（Round 47）。
 
-契约:
+契约（2026-12-15 更新到重写后的会话语义）:
 - _SseWriter 队列读写正确（lock 保护，不丢数据）
-- do_GET: /sse 正确响应 + 推送 endpoint 事件
+- do_GET: /sse 首帧是规范 `event: endpoint` + `data: /message?session_id=...`
+  （旧 `message:` 帧标准客户端解析不到）
 - do_GET: 非 /sse 返回 404
-- do_GET: 断连时静默返回
-- do_POST: /message 正确处理 JSON + 写入 SSE 队列
-- do_POST: 非 /message 返回 404
-- do_POST: 坏 JSON 返回 parse error + 写入 SSE 队列
+- do_POST: 按 `?session_id=` 路由到会话 + 响应回推该会话 SSE 队列
+- do_POST: 非 /message 返回 404；坏 JSON 回 parse error 帧；无会话 409
 - do_POST: response=None 时不写入队列
 - do_OPTIONS: 正确返回 CORS
 - log_message: 静默
-- serve_sse: 能启动和关闭
+- serve_sse: 能启动和关闭（ThreadingHTTPServer）
 """
 
 import io
@@ -95,127 +94,135 @@ class TestSseWriter:
         assert len(results) == N
 
 
-class TestDoGet:
-    """do_GET 处理。"""
+@pytest.fixture
+def http_session():
+    """注册一个类级会话（GET /sse 建会话，POST 按 session_id 路由）。"""
+    sid = 'r51-sid'
+    writer = _SseWriter()
+    server = MagicMock()
+    with SSEServerHandler.sessions_lock:
+        SSEServerHandler.sessions[sid] = writer
+        SSEServerHandler.mcp_servers[sid] = server
+    try:
+        yield sid, writer, server
+    finally:
+        SSEServerHandler._drop_session(sid)
 
-    def _make_handler(self, sse_writer=None, mcp_server=None):
-        """构造一个 do_GET 测试用的 handler。"""
+
+class TestDoGet:
+    """do_GET 处理（重写后：每连接一个会话）。"""
+
+    def _make_handler(self, path='/sse'):
         h = SSEServerHandler.__new__(SSEServerHandler)
-        h.path = '/sse'
+        h.path = path
         h.headers = {}
         h.wfile = io.BytesIO()
-        h._headers_sent = False
-        h._code = 0
-        h._headers = []
         h.send_response = MagicMock()
         h.send_header = MagicMock()
         h.end_headers = MagicMock()
         h.send_error = MagicMock()
         h.log_message = MagicMock()
-        if sse_writer is None:
-            sse_writer = _SseWriter()
-        if mcp_server is None:
-            mcp_server = MagicMock()
-        h.sse_writer = sse_writer
-        h.mcp_server = mcp_server
         return h
 
-    def test_get_sse_sends_endpoint(self):
-        """GET /sse 应推送 endpoint 事件。"""
+    def test_get_sse_sends_endpoint(self, monkeypatch):
+        """GET /sse 首帧必须是规范 `event: endpoint` + `data: /message?session_id=`。
+
+        退步了会怎样：写成旧 `message: /message`（或漏 session_id）→ 标准 MCP
+        客户端永远等不到 endpoint，POST 也无从路由（2026-12 实测旧实现即此形态）。
+        """
         h = self._make_handler()
-        # do_GET 会循环，所以 mock read_batch 在第一次调用后抛 BrokenPipeError 来退出
-        def mock_read_batch(timeout):
-            return []  # 空批次
-        h.sse_writer.read_batch = mock_read_batch
-        # 调用 do_GET，但用 BrokenPipeError 在循环中退出
-        # 由于 read_batch 返回空，循环会一直继续，所以我们需要在后台线程中运行
-        import threading
-        thread = threading.Thread(target=h.do_GET, daemon=True)
-        thread.start()
-        thread.join(timeout=0.5)
-        # 检查 endpoint 事件已写入
-        wfile = h.wfile
-        content = wfile.getvalue()
+        writer = _SseWriter()
+
+        class _Stop(Exception):
+            pass
+
+        def _boom(timeout=30.0):
+            raise _Stop()
+
+        writer.read_batch = _boom
+        monkeypatch.setattr(SSEServerHandler, '_new_session',
+                            classmethod(lambda cls: ('r51-sid', writer)))
+        with pytest.raises(_Stop):
+            h.do_GET()
+        content = h.wfile.getvalue()
         assert b'event: endpoint' in content
-        assert b'message: /message' in content
+        assert b'data: /message?session_id=r51-sid' in content
 
     def test_get_wrong_path(self):
         """GET 非 /sse 应返回 404。"""
-        h = self._make_handler()
-        h.path = '/wrong'
+        h = self._make_handler(path='/wrong')
         h.do_GET()
         h.send_error.assert_called_once_with(404, 'Not Found')
 
 
 class TestDoPost:
-    """do_POST 处理。"""
+    """do_POST 处理（响应回推会话 SSE 队列；无会话 409）。"""
 
-    def _make_handler(self, sse_writer=None, mcp_server=None):
+    def _make_handler(self, path, body=b'{}'):
         h = SSEServerHandler.__new__(SSEServerHandler)
-        h.path = '/message'
+        h.path = path
         h.headers = MagicMock()
-        h.headers.get = MagicMock(return_value='100')
-        h.rfile = io.BytesIO(b'{}')
+        h.headers.get = MagicMock(return_value=str(len(body)))
+        h.rfile = io.BytesIO(body)
         h.wfile = io.BytesIO()
-        h._headers_sent = False
-        h._code = 0
-        h._headers = []
         h.send_response = MagicMock()
         h.send_header = MagicMock()
         h.end_headers = MagicMock()
         h.send_error = MagicMock()
         h.log_message = MagicMock()
-        if sse_writer is None:
-            sse_writer = _SseWriter()
-        if mcp_server is None:
-            mcp_server = MagicMock()
-        h.sse_writer = sse_writer
-        h.mcp_server = mcp_server
         return h
 
-    def test_post_message(self):
-        """POST /message 应处理 JSON 并写入 SSE 队列。"""
-        h = self._make_handler()
+    def test_post_message(self, http_session):
+        """POST /message?session_id=... 应处理 JSON 并写入该会话 SSE 队列。"""
+        sid, writer, server = http_session
+        h = self._make_handler('/message?session_id=' + sid)
         response = {'jsonrpc': '2.0', 'id': 1, 'result': 'ok'}
-        h.mcp_server.handle.return_value = response
+        server.handle.return_value = response
         h.do_POST()
-        h.mcp_server.handle.assert_called_once()
-        # 响应应写入 SSE 队列
-        batch = h.sse_writer.read_batch(timeout=1)
+        server.handle.assert_called_once()
+        batch = writer.read_batch(timeout=1)
         assert len(batch) == 1
         assert json.loads(batch[0]) == response
+        assert h.wfile.getvalue() == b'OK'
 
     def test_post_wrong_path(self):
         """POST 非 /message 应返回 404。"""
-        h = self._make_handler()
-        h.path = '/wrong'
+        h = self._make_handler('/wrong')
         h.do_POST()
         h.send_error.assert_called_once_with(404, 'Not Found')
 
-    def test_post_bad_json(self):
-        """POST 坏 JSON 应返回 parse error + 写入 SSE 队列。"""
-        h = self._make_handler()
-        h.rfile = io.BytesIO(b'not json')
+    def test_post_bad_json(self, http_session):
+        """坏 JSON → parse error 帧回推会话，HTTP 仍 200（错误走 MCP 层）。"""
+        sid, writer, _server = http_session
+        h = self._make_handler('/message?session_id=' + sid, b'not json')
         h.do_POST()
-        batch = h.sse_writer.read_batch(timeout=1)
+        batch = writer.read_batch(timeout=1)
         assert len(batch) == 1
-        parsed = json.loads(batch[0])
-        assert parsed['error']['code'] == -32700
+        assert json.loads(batch[0])['error']['code'] == -32700
 
-    def test_post_no_response(self):
-        """POST 响应为 None 时不写入队列。"""
-        h = self._make_handler()
-        h.mcp_server.handle.return_value = None
+    def test_post_no_response(self, http_session):
+        """response=None 时不写入队列（通知类消息）。"""
+        sid, writer, server = http_session
+        server.handle.return_value = None
+        h = self._make_handler('/message?session_id=' + sid)
         h.do_POST()
-        batch = h.sse_writer.read_batch(timeout=0.1)
-        assert batch == []
+        assert writer.read_batch(timeout=0.1) == []
 
-    def test_post_sends_ok(self):
-        """POST 应返回 OK。"""
-        h = self._make_handler()
-        h.mcp_server.handle.return_value = {'jsonrpc': '2.0', 'id': 1}
+    def test_post_sends_ok(self, http_session):
+        """POST 返回 200 OK（响应经 SSE 流推送）。"""
+        sid, _writer, server = http_session
+        server.handle.return_value = {'jsonrpc': '2.0', 'id': 1}
+        h = self._make_handler('/message?session_id=' + sid)
         h.do_POST()
         h.send_response.assert_called_with(200)
+
+    def test_post_without_session_is_409(self, monkeypatch):
+        """无任何会话 → 409 + 指引（不许静默丢弃请求）。"""
+        monkeypatch.setattr(SSEServerHandler, 'sessions', {})
+        monkeypatch.setattr(SSEServerHandler, 'mcp_servers', {})
+        h = self._make_handler('/message')
+        h.do_POST()
+        h.send_response.assert_called_with(409)
 
 
 class TestDoOptions:
@@ -253,7 +260,7 @@ class TestServeSse:
         httpd = MagicMock()
         httpd.serve_forever = MagicMock()
 
-        with patch('vools.actus.mcp_sse.HTTPServer', return_value=httpd), \
+        with patch('vools.actus.mcp_sse.ThreadingHTTPServer', return_value=httpd), \
              patch('vools.actus.mcp_sse.MCPServer', return_value=MagicMock()), \
              patch('builtins.print'):
             # 直接调用 serve_sse 但用 KeyboardInterrupt 退出

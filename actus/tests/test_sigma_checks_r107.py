@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """actus/tests/test_sigma_checks_r107.py — sigma 门禁校验家族专项（统帅轮-13时）。
 
 测什么 / 为什么

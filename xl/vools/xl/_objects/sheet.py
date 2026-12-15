@@ -1,4 +1,4 @@
-﻿"""Sheet 类 - 工作表封装"""
+"""Sheet 类 - 工作表封装"""
 from ctypes import c_int, c_double, c_void_p, byref, POINTER
 
 from .._core.api import (

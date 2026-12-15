@@ -506,6 +506,12 @@ if sys.platform == "win32":
             self._running = False
             self._lock = Lock()
             self._hook_handle: Optional[int] = None
+            # 2026-12-15（W3/H3）：回调对象**必须**持引用。旧实现把
+            # `_HOOKPROC(_low_level_mouse_proc)` 直接内联进 SetWindowsHookExW，
+            # 临时对象随即被 GC → 系统回调时调用已释放的 thunk → 进程级
+            # `0xC0000005` / `0xC000041D`（实测 mouse-only 5/5 崩，键盘侧
+            # 因为它存了 self._hook_proc 而 5/5 干净）。
+            self._hook_proc: Any = None
 
         @property
         def is_running(self) -> bool:
@@ -522,9 +528,11 @@ if sys.platform == "win32":
 
         def _run(self) -> None:
             try:
+                # 先把回调对象挂到实例上再装钩子：GC 回收即悬垂函数指针（W3/H3）。
+                self._hook_proc = _HOOKPROC(_low_level_mouse_proc)
                 self._hook_handle = _user32.SetWindowsHookExW(
                     WH_MOUSE_LL,
-                    _HOOKPROC(_low_level_mouse_proc),
+                    self._hook_proc,
                     None,
                     0,
                 )
@@ -555,14 +563,29 @@ if sys.platform == "win32":
                 self._running = False
 
         def _cleanup(self) -> None:
-            if self._hook_handle:
-                try:
-                    _user32.UnhookWindowsHookEx(self._hook_handle)
-                except Exception:
-                    pass
+            """卸载钩子（**只允许安装线程调用**，2026-12-15 W3 契约）。
+
+            幂等：`_hook_handle` 已被清空则直接返回，避免 stop/finally 双调。
+            `_hook_proc` 故意**不**置 None —— 卸载与进程退出之间可能仍有
+            在途回调，提前释放就是 H3 那个悬垂指针崩溃。
+            """
+            if not self._hook_handle:
+                return
+            try:
+                _user32.UnhookWindowsHookEx(self._hook_handle)
+            except Exception:
+                pass
+            finally:
                 self._hook_handle = None
 
         def stop(self) -> None:
+            """请求停止并等待安装线程退出（**不在调用方线程 unhook**）。
+
+            Win32 文档要求 `UnhookWindowsHookEx` 与安装钩子的线程同源；
+            旧实现在调用方线程直接 `_cleanup()`，随后 `_run` 的 finally 又
+            调一次 → 契约违规。现在只置事件 + join，卸载由 `_run` 的
+            finally 在安装线程里完成。
+            """
             self._stop_event.set()
             local_thread: Optional[Thread] = None
             with self._lock:
@@ -571,8 +594,14 @@ if sys.platform == "win32":
                 self._running = False
                 local_thread = self._thread
             if local_thread and local_thread.is_alive():
-                local_thread.join(timeout=max(1.0, self._interval * 5 + 0.5))
-            self._cleanup()
+                joined = max(1.0, self._interval * 5 + 0.5)
+                local_thread.join(timeout=joined)
+                if local_thread.is_alive():
+                    # 线程卡死时**不**跨线程硬 unhook：钩子随进程销毁回收，
+                    # 这是唯一安全的兜底。
+                    log.warning(
+                        'mouse hook thread did not exit in %.1fs; handle=%r',
+                        joined, self._hook_handle)
         def do(self, f=print, pre_f=None, sub_f=None):
             """Apply a function for side effects, return self for chaining.
 

@@ -53,26 +53,32 @@ serialize = [
 # vools.data.vtext 的 fernet/aes 加密依赖 cryptography。
 # 生产用 pyk/configs.encrypt_secret(way="fernet") 加密 PG 等密文时必须装这个 extra。
 security = ["cryptography>=41.0"]
-rx = ["vools-rx==0.7.6"]
+rx = ["vools-rx>=0.9.0"]
 # vools.bridge.md 实际由 vools-bridges 分发：`vools-bridge-md`(0.5.0) 从未发布到 PyPI
 # （实测 pypi.org/pypi/vools-bridge-md/json → 404），照原名 pin 会让 vools[bridge-md]
 # 和 vools[all] 一起装不出来。这一项改成指向真正携带该模块的包。
-# 0.7.9：extras 是**精确 pin**，钉旧版会把"装得上但用不了"的组合发出去 ——
-# vools-actus 0.7.9 的 validate 要 `is_routable`，而 0.7.8 的 bridges 没有这个符号。
-bridges = ["vools-bridges==0.8.0"]
-bridge-md = ["vools-bridges==0.8.0"]
+#
+# 2026-12-15（W1）：extras 从**精确 pin** 改为**下限**。
+# 历史意图是防"装得上但用不了"（0.7.9 时 actus 要 bridges 的 `is_routable`），
+# 但精确 pin 的副作用是 `pip install 'vools[actus]'` 会把引擎**降级**回旧版
+# （实测 0.8.0）—— 比"版本漂移"更糟。改为下限后，"装得上但用不了"由
+# 生态线内的兼容承诺担保（见 VERSIONING.md：同一 0.9.x 互为兼容）。
+# 若某包新版确实带不动当前 vools，写 `>=x.y.z,<x.y+1` 并在本处注释理由，
+# **不要**退回精确 pin。
+bridges = ["vools-bridges>=0.9.2"]
+bridge-md = ["vools-bridges>=0.9.2"]
 # actus 从未发布过 0.7.0（打包元数据坏在 [tool.setuptools.dynamic]，wheel 永远停在 0.7.0
-# 且没人传过），这里的 ==0.7.0 是悬空 pin。随 0.7.8 一起修正。
-actus = ["vools-actus==0.8.0"]
-dll32 = ["vools-dll32==0.7.6"]
-xl = ["vools-xl==0.7.6"]
+# 且没人传过）。现走引擎线（独立 0.11.x，见 VERSIONING.md），下限取当前在售版本。
+actus = ["vools-actus>=0.11.2"]
+dll32 = ["vools-dll32>=0.9.0"]
+xl = ["vools-xl>=0.9.1"]
 all = [
-    "vools-rx==0.7.6",
-    "vools-bridges==0.8.0",
-    "vools-actus==0.8.0",
-    "vools-dll32==0.7.6",
-    "vools-xl==0.7.6",
-    "vools-pyk==0.1.1",
+    "vools-rx>=0.9.0",
+    "vools-bridges>=0.9.2",
+    "vools-actus>=0.11.2",
+    "vools-dll32>=0.9.0",
+    "vools-xl>=0.9.1",
+    "vools-pyk>=0.9.0",
 ]
 cli = [
     "typer>=0.12.0",
@@ -84,7 +90,7 @@ cli = [
 # 安装方式：pip install 'vools[pyk]'（自动拉 vools-pyk + pyspark + pandas + numpy）
 # 或直接 pip install vools-pyk。
 # 核心库 vools 不再携带 vools/pyk/ 目录，保持轻量。
-pyk = ["vools-pyk==0.1.1"]
+pyk = ["vools-pyk>=0.9.0"]
 # 兼容旧指令：只想拿 pyspark 运行时（不一定装 vools-pyk 全套 API）用这个。
 spark = [
     "pyspark>=2.4.3",

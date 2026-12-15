@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """docs/46 P1 #4/#6/#7 schema 契约回归 — action.schema.json 三字段落地校验 (T0r2.1)。
 
 验证点：

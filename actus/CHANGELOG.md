@@ -8,6 +8,46 @@
 
 ## [Unreleased]
 
+### ✅ 2026-12-15：R124 — Go 运行时 env 兜底 + webhook 端口可配（0.11.3）
+
+> 计划：`vools/PLAN_ecosystem_fix_20261215.md`（W2 / W4）。
+
+#### W2 — `GoRuntime` 补 `GOCACHE`/`GOTMPDIR` 兜底
+
+- **修前（实测，清空 `GOCACHE/GOTMPDIR/LOCALAPPDATA/APPDATA`）**：
+  `rc=1`，`stderr='编译失败: build cache is required, but could not be located:
+  GOCACHE is not defined and %LocalAppData% is not defined'`
+- **修后（同口径）**：`rc=0`，`stdout=hello_go`；冷缓存首次构建 ~67s
+  （仍在 120s 构建超时内）。
+- 修法：新增 `_build_go_env(base_env)` —— 只补缺省值、不覆盖用户显式设置、
+  不注入 `CGO_ENABLED`（纯 `go build`，不是 cgo 桥）。
+- **横向检查（实测）**：清空 `HOME/USERPROFILE/APPDATA/LOCALAPPDATA` 后
+  `rustc --version` / `node -e 0` 均正常，仅 go 需要兜底 → 不统一注入其他 env，
+  结论写进函数 docstring。
+- **回归**：`tests/test_go_env_fallback_r124.py` **3 passed**（修前 3 红；
+  含真编译 `hello_go`，go 未安装时 `[dep]` skip）。
+
+#### W4 — `TriggerEngine` 的 webhook 端口/地址可配
+
+- **修前（实测）**：`TriggerEngine(..., webhook_port=0)` →
+  `TypeError: __init__() got an unexpected keyword argument 'webhook_port'`；
+  端口硬编码 8765，与 `actus desktop` / `actus mcp --transport sse` 撞车。
+  另发现：`status()['webhooks']['port']` 回报的是**配置值**，`port=0`（内核派端口）
+  时恒为 0，调用方拿不到真实端口（计划原假设"status 已是实际端口"经实测不成立）。
+- **修后**：`__init__` 新增 `webhook_port` / `webhook_host`（None = 沿用
+  8765 / `0.0.0.0`，向后兼容）；`port=0` **原样透传**（不写 `or 8765`，防吃掉 0）；
+  `status()` 运行中改报**实际绑定端口**（`server_address[1]`）。
+- **回归**：`tests/test_trigger_webhook_port_r125.py` **3 passed**
+  （缺省仍 8765 / `port=0` 报实际端口且真 POST 触发回调 / 显式空闲端口）；
+  修前 3 红。
+- 关联回归：`pytest actus/tests -k "trigger or webhook"` **215 passed**。
+
+#### 待决（不在本轮范围）
+
+- `WebhookServer` 默认 host 仍是 `'0.0.0.0'`（计划 §W4 明确"不动"），而
+  `WebhookConfig` 默认已收紧为 `127.0.0.1`（W1 安全加固）。二者不一致，
+  建议下一轮把 `WebhookServer` 默认也收紧，需 owner 拍板（会改变既有部署面）。
+
 ### ✅ 2026-12-14：R123 — 说明书随包分发（skills/MCP 指南进 wheel + `actus docs`）
 
 - **问题**：`skills/actus/SKILL.md` 与 `docs/MCP_MOUNT.md` 在包外——`pip install

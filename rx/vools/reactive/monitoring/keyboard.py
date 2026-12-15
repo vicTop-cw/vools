@@ -737,14 +737,26 @@ if sys.platform == "win32":
                 self._running = False
 
         def _cleanup(self) -> None:
-            if self._hook_handle:
-                try:
-                    _user32.UnhookWindowsHookEx(self._hook_handle)
-                except Exception:
-                    pass
+            """卸载钩子（**只允许安装线程调用**，2026-12-15 W3 契约）。
+
+            幂等：handle 已清空则直接返回；`_hook_proc` 故意不置 None
+            （卸载与进程退出之间可能仍有在途回调，提前释放 = 悬垂指针）。
+            """
+            if not self._hook_handle:
+                return
+            try:
+                _user32.UnhookWindowsHookEx(self._hook_handle)
+            except Exception:
+                pass
+            finally:
                 self._hook_handle = None
 
         def stop(self) -> None:
+            """请求停止并等待安装线程退出（**不在调用方线程 unhook**）。
+
+            Win32 要求 UnhookWindowsHookEx 与安装线程同源；卸载只走
+            `_run` 的 finally。join 超时只记警告，不跨线程硬 unhook。
+            """
             self._stop_event.set()
             local_thread: Optional[Thread] = None
             with self._lock:
@@ -753,8 +765,12 @@ if sys.platform == "win32":
                 self._running = False
                 local_thread = self._thread
             if local_thread and local_thread.is_alive():
-                local_thread.join(timeout=max(1.0, self._interval * 5 + 0.5))
-            self._cleanup()
+                joined = max(1.0, self._interval * 5 + 0.5)
+                local_thread.join(timeout=joined)
+                if local_thread.is_alive():
+                    log.warning(
+                        'keyboard hook thread did not exit in %.1fs; handle=%r',
+                        joined, self._hook_handle)
         def do(self, f=print, pre_f=None, sub_f=None):
             """Apply a function for side effects, return self for chaining.
 

@@ -15,6 +15,16 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased] - vools 工具链升级（兼容破坏迁移说明）
 
+### 2026-12-15（PLAN_ecosystem_fix_20261215）
+
+- **vools 0.9.2**：extras 由精确 pin 改下限（`vools[actus]` 不再把引擎降级回 0.8.0）
+  —— 详见 [`changelog/v0.9.2.md`](changelog/v0.9.2.md) 的 `vools 0.9.2` 段。
+- **vools-rx 0.9.1**：键鼠钩子卸载契约修正 + 鼠标回调悬垂（`0xC000041D` /
+  访问冲突）根因修复 —— 详见 [`rx/CHANGELOG.md`](rx/CHANGELOG.md) `[0.9.1]`。
+- **vools-actus 0.11.3**：`GoRuntime` 补 `GOCACHE`/`GOTMPDIR` 兜底；`TriggerEngine`
+  支持 `webhook_port`/`webhook_host`（`port=0` 原样透传，`status` 报实际端口）
+  —— 详见 [`actus/CHANGELOG.md`](actus/CHANGELOG.md) 的 R124 段。
+
 ### vsql 对 SYNTAX 真源对齐封版（2026-12-03，namespace `vsql-syntax-20261203`，12 叶）
 
 - **语法唯一真源**：`E:/IDEProjects/AI/vsql-mbt/SYNTAX/vsql_syntax.md`（12-03 定稿）；
