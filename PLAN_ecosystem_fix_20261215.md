@@ -316,3 +316,33 @@ CHANGELOG 写「卸载契约已修正；AV 归因未完成，样本见第 N 行�
 
 - `WebhookServer` 默认 host 仍 `'0.0.0.0'`（§W4 明确"不动"），与 `WebhookConfig`
   已收紧的 `127.0.0.1` 不一致 —— 建议下一轮统一，需 owner 拍板。
+---
+
+## 7. 验收者复核（2026-12-15，独立实测）
+
+> 本节由验收方回填，**只记实测结果**，不改上文的历史记录（改口径请走
+> `PLAN_ecosystem_release_20261215.md` W8/W9）。
+
+| 项 | 复核 | 关键输出 |
+|---|---|---|
+| W1 extras 下限 | ✅ | wheel METADATA 六项全 `>=`、无 `==`；干净 venv（--find-links）装 `vools[actus]` → `vools 0.9.2 + actus 0.11.3 + bridges 0.9.2` |
+| W2 Go env 兜底 | ✅ | 同一 TEMP 口径：修前 0.9.1 `rc=1`（18.5s）；修后 0.9.2/0.11.3 `rc=0` / `stdout='hello_go\n'`（43.1s） |
+| W3 钩子 | ✅ 修复 / ⚠️ 证据 | 修后串行 both 10/10、mouse-only 10/10、并发 8×20 全过（170/170）；**修前 mouse-only 本机 5/5 通过（非"5/5 崩"）**、both 2/5 崩（`0xC000041D`） |
+| W4 webhook_port | ✅ | `port=0` → status 报实际端口、POST 200 + 回调落地；不传 → 8765；3 passed |
+| W5 版本/账本 | ⚠️ | 版本源正确；**`VERSIONING.md` 的 `vools-pyk` "PyPI 在售 0.9.1" 与实测 0.9.0 不符**；**PyPI 三包均未发**；`changelog/v0.9.2.md` 头部日期未跟 |
+| 全量回归 | ⚠️ | 本机 `actus/tests -n 8`：**5 红**（pinyin×2 缺 `pypinyin`、p95 性能、kill_tree 6.07s>5、vault read-only 单跑 1 passed）→ "0 failed" 不可复现 |
+| 顺手项 | ✅ | r51 断言是**加强**（`data:`+session_id / `wfile==b'OK'` / 409）；4 个 BOM diff 仅首字符 |
+
+**下一步**：`PLAN_ecosystem_release_20261215.md`（W6 发版 / W7 对账 / W8 回归口径 /
+W9 证据口径 / W10 host 拍板 / W11 Actus 回退）。
+
+## 7. 发布与收官
+
+> 发布计划：`PLAN_ecosystem_release_20261215.md`（本段为其 §0.1 判据回写）。
+
+- **release commit**：`986e6e25`（fix(ecosystem): 上游四缺口收口，W1~W5 代码全部在此）
+- **三包版本**：`vools 0.9.2` / `vools-rx 0.9.1` / `vools-actus 0.11.3`
+- **发布顺序**：生态线先、引擎后（vools → vools-rx → vools-actus）
+- **发布时间**：2026-12-15（Asia/Shanghai）
+- **发布执行记录**：见 `changelog/v0.9.2.md`「发布批次」段与
+  `PLAN_ecosystem_release_20261215.md` 的守卫输出留档。
