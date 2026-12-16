@@ -1522,15 +1522,32 @@ class TestPullParamiko:
         assert "SFTP 拉取失败" in out["message"]
 
     def test_connect_error_passthrough(self, tmp_path, monkeypatch):
+        """连接失败要原样透传，**且必须是真 mock**。
+
+        2026-12-16 订正：本例原先只设了 `FakeSSHClient.fail_connect`，**没把
+        假 paramiko 注入 `jm._import_paramiko`** ⇒ 装有 paramiko 的机器上它跑的是
+        **真 paramiko 去连 host="h"**，靠真连接失败凑出“SSH 连接失败”而绿（与本文件
+        开头“全部 mock，零真实网络/ssh/paramiko”的声明相悖）；没装 paramiko 的机器
+        直接得到“缺少 paramiko”⇒ 红（实测：本机无 paramiko，串行必红）。
+        现按 `TestSftpConnect._fake_paramiko` 同源注入，两个环境都确定性绿。
+        """
         outdir = tmp_path / "out"
         outdir.mkdir()
+        fake = types.ModuleType("paramiko")
+        fake.SSHClient = FakeSSHClient
+        fake.AutoAddPolicy = lambda: object()
+        monkeypatch.setattr(jm, "_import_paramiko", lambda: (fake, None))
+        monkeypatch.setattr(jm, "_patch_paramiko_filename_decoding", lambda: True)
+        FakeSSHClient.instances = []
         FakeSSHClient.fail_connect = True
         try:
             out = jm._pull_paramiko("/r/a.jar", str(outdir), "h", "u")
         finally:
             FakeSSHClient.fail_connect = False
         assert out["status"] == "error"
-        assert "SSH 连接失败" in out["message"]
+        assert "SSH 连接失败" in out["message"], out
+        # 确认真的走了假客户端（而不是静默退回真 paramiko）
+        assert FakeSSHClient.instances, "假 SSHClient 没被调用——注入失效"
 
 
 class TestScanRemoteFilesParamiko:

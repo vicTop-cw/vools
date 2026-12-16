@@ -10,7 +10,17 @@
 
 > 生态线补丁版（`VERSIONING.md`）。0.9.1 在 2026-11-30 已构建但**从未发布**
 > （wheel 的 `Author-email` 仍为保留域 `maintainers@vools.invalid`，PyPI 会直接
-> 400 拒收；2026-12-15 发版时重打并修正作者邮箱）。
+> 400 拒收）。
+>
+> **订正（2026-12-16）**：本段此前写「2026-12-15 发版时重打并修正作者邮箱」，
+> 与实测不符 —— 12-15 那次并未重打，`dist/vools_pyk-0.9.1-*.whl` 的 mtime 一直是
+> 11-30，METADATA 里仍是 `.invalid`；PyPI 也始终只有 0.9.0。2026-12-16 才真正
+> 重打（源码 vs 旧 wheel：18 个 `.py` 逐字节一致、仅 `pyproject.toml` 作者邮箱修正），
+> 重打后 `twine check` 两件 PASSED。
+> **2026-12-16 已发布**：`twine upload` 两件上传成功
+> （`https://pypi.org/project/vools-pyk/0.9.1/`）；PyPI JSON 回读版本 0.9.1、
+> `Author-email: Victor <victortop921129@gmail.com>`、wheel/tar.gz 两件
+> sha256 与远端 MATCH（`7856a91016ef3937` / `6cd9d20c6522ea93`）。
 
 ### 新增（自 0.9.0 以来）
 
@@ -28,9 +38,12 @@
 
 ### 验证
 
-- 本仓 `pyk/` 源码与 11-30 wheel 逐文件比对：**无晚于 wheel 的源码变更**
-  （仅 `pyproject.toml` 作者邮箱修正），故内容等价、只重打。
-- 重打后 `Requires-Dist: vools>=0.9.0`、`Author-email:` 为合法域名（见 §6 实测）。
+- **2026-12-16 实测复验**（验收方独立重跑）：`pyk/vools/**/*.py` 18 个文件 vs
+  `dist/vools_pyk-0.9.1-py3-none-any.whl` 内 18 个 `.py`，MD5 **逐一致**、
+  `only wheel` / `only src` / `content diff` 三者**全空** ⇒ 内容等价。
+- 重打后 METADATA 实读：`Version: 0.9.1` / `Requires-Python: >=3.6` /
+  `Requires-Dist: vools>=0.9.0` / `Author-email: Victor <victortop921129@gmail.com>`
+  （全文无 `.invalid`）；`twine check` 两件 PASSED。
 
 ## [0.9.0] - 2026-10-27
 

@@ -211,6 +211,40 @@ def _real_actus_fingerprint():
 _PINNED_ENV = ("HOME", "USERPROFILE", "ACTUS_META_DIR", "ACTUS_VAULT2_DIR")
 
 
+#: 真实 ~/.actus 里**必须由测试会话保证不被动**的前缀（凭据/身份/信任链）。
+#: 这些路径一旦在会话中被创建/修改，就是真污染（历史上的事故就是凭空多出
+#: `vault2/vault2.db`）⇒ 硬断言。
+_PROTECTED_PREFIXES = ('vault2/', 'keys/', 'approvals/', 'gated_keys.json',
+                      'gated_audit.jsonl', 'config.json', 'vault/')
+
+#: 只告警不断言的前缀：遥测/索引/安装清单一类**派生数据**。
+#: 为什么不能硬断言（2026-12-15 实测）：HOME/USERPROFILE 已会话级钉到 tmp，
+#: 套件自己写不到这里；但同一台开发机上共存的其它进程（常驻的 fist-mbt
+#: 服务、另一个 agent 跑的 `actus run`）会往 `stats/<日期>.jsonl` 追加
+#: 调用遥测、重建 `private/index.json` —— 与测试无关，却会把全树指纹比对
+#: 顶成假红（实测一次 `-n 8` 全量因此产生 8 条 teardown ERROR，内容
+#: 是 `fist_mbt.*` 的动作记录）。区分“凭据污染（真）”与“外部写手（假）”
+#: 就靠这份名单；告警仍打出来，不当看不见。
+_ADVISORY_NOTE = (
+    "（非凭据路径，归为外部写手可能：真实开发机上常驻服务/另一个 actus 进程"
+    "会写 stats/、private/、installed/ 等遥测与索引；若确认是套件自己写的，"
+    "请把它加进 _PROTECTED_PREFIXES 并修隔离）")
+
+
+def _split_protected(rows):
+    """指纹行 → (受保护行, 派生行)。"""
+    if rows is None:
+        return None, None
+    prot, adv = [], []
+    for row in rows:
+        rel = row[0]
+        if any(rel == p or rel.startswith(p) for p in _PROTECTED_PREFIXES):
+            prot.append(row)
+        else:
+            adv.append(row)
+    return prot, adv
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _pin_isolated_dirs(tmp_path_factory):
     """**整个测试会话**钉死隔离目录；并在会话结束时检测真实 ~/.actus 是否被污染。
@@ -282,11 +316,21 @@ def _pin_isolated_dirs(tmp_path_factory):
             else:
                 os.environ[name] = value
         after = _real_actus_fingerprint()
-        assert after == real_actus_before, (
-            "测试会话污染了真实 ~/.actus！\n  会话前: %r\n  会话后: %r\n"
-            "—— 某个测试在未隔离的默认目录创建/修改了 vault2 等文件；"
+        prot_before, adv_before = _split_protected(real_actus_before)
+        prot_after, adv_after = _split_protected(after)
+        # 1) 凭据/身份/信任链路径：硬断言（真污染必须响）
+        assert prot_after == prot_before, (
+            "测试会话污染了真实 ~/.actus 的**凭据路径**！\n  会话前: %r\n  会话后: %r\n"
+            "—— 某个测试在未隔离的默认目录创建/修改了 vault2/keys/approvals 等文件；"
             "请用 session 级 `_pin_isolated_dirs` 或显式传 vault_dir/meta_dir。"
-            % (real_actus_before, after))
+            % (prot_before, prot_after))
+        # 2) 遥测/索引类派生路径：只告警（外部写手在开发机上会合法动它），
+        #    但**不静默**：差异条目直接打出来供人工判定。
+        if adv_after != adv_before:
+            changed = sorted(set(adv_after or []) ^ set(adv_before or []))
+            print("\n[conftest] ~/.actus 派生路径在会话期间变化 %d 项 %s\n  样本: %s"
+                  % (len(changed), _ADVISORY_NOTE,
+                     [c[0] for c in changed][:6]))
 
 
 @pytest.fixture(autouse=True)

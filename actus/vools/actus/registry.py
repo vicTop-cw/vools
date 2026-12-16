@@ -1228,7 +1228,12 @@ class ActionRegistry:
         - `query_words` 中每个 ≥2 字符的词都至少在精确 token / 前缀数组
           中有一个命中（杜绝「词仅靠字段中段子串命中」导致的候选漏检）；
         - `query_lower` 整串也查一次精确命中（覆盖单 token 整串
-          query∈字段 与跨词整串的前缀命中场景）。
+          query∈字段 与跨词整串的前缀命中场景）；
+        - **并集一旦超过 `_INVERTED_MAX_SCAN` 立刻早停返回 None**
+          （2026-12-16 P4 优化）：调用方本来就会在并集完成后因超上限回退线性，
+          但那等于“先白并 2000 个 id，再走线性”——实测回退组 inv 106.87ms vs
+          线性 63.45ms，倒排反而慢 1.7×。早停后这部分开销消失，且结果与
+          “并完再回退”**逐字等价**（都是 None → 调用方走同一条线性路径）。
         """
         inv = self._inverted
         if inv is None:
@@ -1236,6 +1241,16 @@ class ActionRegistry:
         terms = inv["terms"]
         cand: Optional[set] = None
         missing = False
+
+        def _merge(hits: set) -> bool:
+            """并一个命中集；返回 True 表示已超上界、调用方应整体回退。"""
+            nonlocal cand
+            if cand is None:
+                cand = set(hits)
+            else:
+                cand.update(hits)
+            return len(cand) > _INVERTED_MAX_SCAN
+
         for word in query_words:
             if len(word) < _INVERTED_MIN_TERM:
                 continue
@@ -1243,16 +1258,11 @@ class ActionRegistry:
             hits.update(self._prefix_ids(inv, word))
             if not hits:
                 missing = True
-            if cand is None:
-                cand = hits
-            else:
-                cand.update(hits)
+            if _merge(hits):
+                return None          # 早停：超上界，交给调用方走线性
         whole = terms.get(query_lower)
-        if whole:
-            if cand is None:
-                cand = set(whole)
-            else:
-                cand.update(whole)
+        if whole and _merge(set(whole)):
+            return None
         if missing:
             return None
         return cand if cand else None

@@ -62,11 +62,24 @@ KILL_TREE_STATS = {
 _KILL_RESWEEP_SEC = 0.03
 
 # taskkill 回落路径自身的上限（与改造前一致）。
-_TASKKILL_TIMEOUT_SEC = 5
+# 超时后扫孙进程（taskkill /T）的**等待上限**（秒）。
+# 2026-12-16 实测本机（Loomy 会话环境）：`taskkill /F /T /PID <pid>` **会挂死**（>6s
+# 未返回且根本没杀掉目标），而 psutil 不在依赖里 → 旧实现“先等 taskkill 最多 5s，
+# 超时后才在 except 里 proc.kill()”⇒ 每次超时白付 5s（`_get_version_detail` 实测
+# 6.28s / version_kill_ms=5088，而单测阈值是 5s，于是红）。现在改成：
+# **先 kill 直接子进程（实测 0.00s 生效、管道立刻关）**，再给扫树留一个短上限；
+# 扫树超时不再阻塞返回（它不持我们的管道，留着自然跑完即可）。
+_TASKKILL_SWEEP_TIMEOUT_SEC = 0.5
 
 # 超时后回收管道的宽限（秒）：**宽限只是兜底、不是等待策略** —— 若孙进程还
 # 握着管道，继续等会把"超时"变成"超时+5s"（system_tools 侧踩过这个坑）。
 _REAP_GRACE_SEC = 0.2
+
+# 宽限失败后的**回收等待**上限（秒）。关管道不等于回收进程：Windows 上只要
+# 子进程句柄还开着（未被 `wait()` 回收），它以 `cwd=` 占用的目录就 **rmdir 不掉**，
+# POSIX 下则留僵尸。`proc.kill()` 后进程必定退出，`wait()` 通常毫秒级返回；
+# 给上限只是防“杀不动”的极端情况阻塞调用方。
+_REAP_WAIT_SEC = 1.0
 
 # "psutil 不可用"只记一次日志，避免每次超时都刷屏。
 _psutil_unavailable_logged = False
@@ -141,11 +154,38 @@ def _psutil_kill_tree(proc, psutil) -> bool:
     return True
 
 
+def _win_tree_sweep(proc: subprocess.Popen) -> str:
+    """best-effort 扫**孙进程**（taskkill /F /T）；返回 'ok' / 'timeout' / 'failed'。
+
+    调用前直接子进程已被 kill，因此本函数的耗时**不能**影响调用方：
+    超时不再抛（由 `kill_tree` 吞掉并记计数），也不重试。
+    """
+    try:
+        child = subprocess.Popen(
+            ['taskkill', '/F', '/T', '/PID', str(proc.pid)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+    except Exception:  # noqa: BLE001 — 扫树工具都起不来，记 failed
+        return 'failed'
+    try:
+        child.wait(timeout=_TASKKILL_SWEEP_TIMEOUT_SEC)
+        return 'ok'
+    except subprocess.TimeoutExpired:
+        return 'timeout'
+    except Exception:  # noqa: BLE001
+        return 'failed'
+
+
 def kill_tree(proc: subprocess.Popen) -> None:
     """杀掉 proc 及其整棵进程树（Windows psutil 递归 kill，回落 taskkill /T；POSIX killpg）。
 
     供 run_cmd_safe 内部与 Popen 管线（如 jump.py 的 tar|ssh）共用。
     **签名与语义保持一字不变**：调用方一个都不用改；清理路径不许再抛异常。
+
+    Windows 无 psutil 时的**顺序约定**（2026-12-16 实测得出，不得改回）：
+    先 `proc.kill()`（直接子进程、实测 0.00s 生效并释放继承的管道），
+    再 `taskkill /T` 扫孙进程。旧顺序（先 taskkill 后 kill）在 taskkill 挂死的
+    机器上会把“超时”放大成“超时 + 5s”，且把本来正确的 kill 排到了最后。
     """
     try:
         if os.name != 'nt':
@@ -174,17 +214,47 @@ def kill_tree(proc: subprocess.Popen) -> None:
                 _log.debug('kill_tree: psutil 递归 kill 失败，回落 taskkill /T /F',
                            exc_info=True)
 
-        # 回落：改造前的 taskkill 路径（行为一字不变）
+        # 回落：无 psutil —— **先 kill 直接子进程**（关键：它释放继承的管道，
+        # 调用方的 communicate() 才能立刻返回），再 best-effort 扫孙进程。
+        KILL_TREE_STATS['direct_kill'] = KILL_TREE_STATS.get('direct_kill', 0) + 1
+        try:
+            proc.kill()
+        except Exception:  # noqa: BLE001 — kill 失败也继续扫树与返回
+            KILL_TREE_STATS['direct_kill_failed'] = \
+                KILL_TREE_STATS.get('direct_kill_failed', 0) + 1
         KILL_TREE_STATS['taskkill'] += 1
-        subprocess.Popen(
-            ['taskkill', '/F', '/T', '/PID', str(proc.pid)],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        ).wait(timeout=_TASKKILL_TIMEOUT_SEC)
+        outcome = _win_tree_sweep(proc)
+        KILL_TREE_STATS['taskkill_' + outcome] = \
+            KILL_TREE_STATS.get('taskkill_' + outcome, 0) + 1
     except Exception:  # noqa: BLE001  — 清理路径不许抛
         try:
             proc.kill()
         except Exception:  # noqa: BLE001
             pass
+
+
+def _reap(proc: subprocess.Popen) -> None:
+    """关管道 + **有界回收**（kill 后 wait），让进程句柄真正释放。
+
+    只能用于清理路径：任何异常都不许外抛；回收失败也不能阻塞调用方。
+    """
+    for stream in (getattr(proc, 'stdout', None),
+                   getattr(proc, 'stderr', None),
+                   getattr(proc, 'stdin', None)):
+        try:
+            if stream is not None:
+                stream.close()
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        proc.kill()
+    except Exception:  # noqa: BLE001
+        pass
+    KILL_TREE_STATS['reaped'] = KILL_TREE_STATS.get('reaped', 0) + 1
+    try:
+        proc.wait(timeout=_REAP_WAIT_SEC)
+    except Exception:  # noqa: BLE001
+        KILL_TREE_STATS['reap_timeout'] = KILL_TREE_STATS.get('reap_timeout', 0) + 1
 
 
 def run_cmd_safe(
@@ -235,13 +305,7 @@ def run_cmd_safe(
         try:
             stdout, stderr = proc.communicate(timeout=_REAP_GRACE_SEC)
         except Exception:  # noqa: BLE001
-            for stream in (getattr(proc, 'stdout', None),
-                           getattr(proc, 'stderr', None)):
-                try:
-                    if stream is not None:
-                        stream.close()
-                except Exception:  # noqa: BLE001
-                    pass
+            _reap(proc)
             stdout, stderr = '', ''
         return subprocess.CompletedProcess(
             cmd, -9, stdout or '', stderr or '',

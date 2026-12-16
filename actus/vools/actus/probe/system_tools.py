@@ -82,6 +82,9 @@ from .TOOL_TABLE import TOOL_TABLE
 # 宽限内管道仍未关闭时直接关本地管道返回，不再陪它等。
 _KILL_GRACE_SEC = 0.2
 
+# 宽限失败后回收子进程 Handle 的等待上限（秒，2026-12-16）。
+_KILL_REAP_WAIT_SEC = 1.0
+
 # 取版本「慢工具」阈值（毫秒）：超过它的工具会在条目 extra 里带
 # `version_probe_ms`，让「这次探测为什么慢」在报告 JSON 里可查（不掩盖、不砍数据）。
 _SLOW_VERSION_MS = 800
@@ -510,6 +513,10 @@ def _get_version_detail(path, version_args, timeout=5):
         try:
             stdout_raw, stderr_raw = proc.communicate(timeout=_KILL_GRACE_SEC)
         except Exception:
+            # 关管道 + **有界回收**：只 close() 不 wait() 会把子进程Handle留在
+            # 天上；Windows 上它以 `cwd=_probe_tmpdir()` 占用的临时目录因此
+            # rmdir 不掉（2026-12-16 实测：`test_probe_tmpdir_lazy_create_and_cleanup`
+            # 的 `assert not isdir(d1)` 因此红）。kill 后 wait 通常毫秒级返回。
             for stream in (getattr(proc, "stdout", None),
                            getattr(proc, "stderr", None)):
                 try:
@@ -519,6 +526,10 @@ def _get_version_detail(path, version_args, timeout=5):
                     pass
             try:
                 proc.kill()
+            except Exception:
+                pass
+            try:
+                proc.wait(timeout=_KILL_REAP_WAIT_SEC)
             except Exception:
                 pass
             stdout_raw, stderr_raw = b"", b""

@@ -291,7 +291,7 @@ CHANGELOG 写「卸载契约已修正；AV 归因未完成，样本见第 N 行�
 |---|---|---|
 | **W1** extras 下限 | ✅ | 修前 `Requires-Dist: vools-actus==0.8.0`；修后 `>=0.11.2`。干净 venv `pip install --dry-run --find-links dist "vools[actus]"` → `Would install vools-0.9.2 vools-actus-0.11.2 vools-bridges-0.9.2`；`"vools[all]"` 解析无 `0.7.6/0.8.0` 命中。回归 `tests/test_packaging_metadata.py` 3 passed（修前 2 红） |
 | **W2** Go env 兜底 | ✅ | 修前（清空 GOCACHE/GOTMPDIR/LOCALAPPDATA/APPDATA）`rc=1` + `build cache is required...`；修后同口径 `rc=0` / `stdout=hello_go`（冷缓存首次构建 ~67s）。横向检查：清空 HOME/USERPROFILE/APPDATA/LOCALAPPDATA 后 `rustc`/`node` 正常，仅 go 需兜底。回归 `test_go_env_fallback_r124.py` 3 passed（修前 3 红） |
-| **W3** 钩子契约 + AV | ✅ | **H3 确证**：鼠标单开 5/5 崩（`0xC000041D` / 访问冲突，栈在 `mouse.py:545` `PeekMessageW`），键盘单开 5/5 干净——唯一差异是键盘存了 `_hook_proc`、鼠标内联临时对象被 GC（悬垂 thunk）。修后：`_hook_stress_probe.py --serial 10` → `ok=10 bad=0`；`--concurrent 8 --rounds 20` → `total=160 bad=0`；`pytest -n 8 rx/tests/test_reactive_keyboard_mouse.py` 3 轮 → 每轮 41 passed（8 workers）。契约用例修前 `AttributeError: '_Win32MouseBackend' object has no attribute '_hook_proc'` 必红 |
+| **W3** 钩子契约 + AV | ✅ | **H3 确证（修复结论成立；但"只在 mouse-only 复现"这条未收敛 —— 见文末 W16 订正）**：提交方记鼠标单开 5/5 崩（`0xC000041D` / 访问冲突，栈在 `mouse.py:545` `PeekMessageW`），键盘单开 5/5 干净——唯一差异是键盘存了 `_hook_proc`、鼠标内联临时对象被 GC（悬垂 thunk）。**验收方 2026-12-15/16 两次独立实测：mouse-only 0/5 崩、both 2/5 崩**，故"只在 mouse-only 出现"不能作为唯一根因证据。修后：`_hook_stress_probe.py --serial 10` → `ok=10 bad=0`；`--concurrent 8 --rounds 20` → `total=160 bad=0`；`pytest -n 8 rx/tests/test_reactive_keyboard_mouse.py` 3 轮 → 每轮 41 passed（8 workers）。契约用例修前 `AttributeError: '_Win32MouseBackend' object has no attribute '_hook_proc'` 必红 |
 | **W4** webhook 端口 | ✅ | 修前 `TypeError: __init__() got an unexpected keyword argument 'webhook_port'`；port=0 时 status 恒报 0（计划原假设"已是实际端口"不成立，本轮订正为读 `server_address[1]`）。修后 `test_trigger_webhook_port_r125.py` 3 passed（修前 3 红）；`-k "trigger or webhook"` 215 passed |
 | **W5** 版本与账本 | ✅（待发版） | `vools 0.9.2` / `vools-rx 0.9.1` / `vools-actus 0.11.3` 三处版本源已改；CHANGELOG 三处 + 根 `[Unreleased]` 指针 + `VERSIONING.md` 对照表已回写；三包 wheel 均构建成功且包内实证（extras 下限 / `_hook_proc` 持有 / `_build_go_env`+`webhook_port`）。**PyPI 上传按 §5.2 待 owner 授权** |
 
@@ -336,7 +336,7 @@ CHANGELOG 写「卸载契约已修正；AV 归因未完成，样本见第 N 行�
 **下一步**：`PLAN_ecosystem_release_20261215.md`（W6 发版 / W7 对账 / W8 回归口径 /
 W9 证据口径 / W10 host 拍板 / W11 Actus 回退）。
 
-## 7. 发布与收官
+## 8. 发布与收官
 
 > 发布计划：`PLAN_ecosystem_release_20261215.md`（本段为其 §0.1 判据回写）。
 

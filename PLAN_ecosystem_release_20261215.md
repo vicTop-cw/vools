@@ -215,10 +215,29 @@ python rx/tests/_hook_stress_probe.py --mode both  --concurrent 8 --rounds 20
 
 | 项 | 状态 | 证据（命令 → 输出） |
 |---|---|---|
-| W7 对账订正 | 待做 | — |
-| W8 回归口径 | 待做 | 本机基线：并行 5 红（pinyin×2 / p95 / kill_tree / vault read-only），单跑 vault **1 passed** |
-| W9 证据口径 | 待做 | 修前 mouse-only **0/5 崩**、both **2/5 崩**；修后 170/170 |
-| W6 彩排 | 待做 | — |
-| W6 发版 | **待授权** | 当前 `PYPI_TOKEN` 未设置；PyPI 在售仍为 vools 0.9.1 / actus 0.11.2 / rx 0.9.0 |
-| W10 host 决策 | **待拍板** | 现状 `WebhookServer(host='0.0.0.0')` vs `WebhookConfig(127.0.0.1)` |
-| W11 Actus 回退 | 待发版后 | — |
+| W6 彩排 | ✅ | 干净 venv 纯 PyPI `pip install vools vools-rx vools-actus` → `0.9.2 / 0.9.1 / 0.11.3`；`pip install "vools[actus]"` 后 actus **不降级**；实装 extras 34 条、约束位 `==` = 0 |
+| W6 发版 | ✅ **已发** | `pypi.org/pypi/{vools,vools-rx,vools-actus,vools-bridges}/json` → `0.9.2 / 0.9.1 / 0.11.3 / 0.9.2`（2026-12-15 批次） |
+| W7 对账订正 | ❌ **未做**（12-15 那次）→ **已由 W12~W14 于 2026-12-16 完成** | 见 `PLAN_ecosystem_closeout_20261216.md` |
+| W8 回归口径 | ❌ 未做 → **已由 W15 于 2026-12-16 完成** | pinyin 两条加 `importorskip`；p95 改「相对判据 + 500ms 软兜底」 |
+| W9 证据口径 | ❌ 未做 → **已由 W16 于 2026-12-16 完成** | §6 W3 行已并列两方读数 |
+| W10 host 决策 | **待拍板**（未擅改 ✅） | 现状 `WebhookServer(host='0.0.0.0')` vs `WebhookConfig(127.0.0.1)` |
+| W11 Actus 回退 | ❌ 未做 → 转 W17 | Actus 侧仍 `vools>=0.9.1` / `vools-actus[keyring]>=0.11.2` |
+---
+
+## 7. 验收者复核（2026-12-16，独立实测）
+
+> 本节只记实测，不改上文历史记录。后续动作见 `PLAN_ecosystem_closeout_20261216.md`。
+
+| 项 | 复核 | 关键输出 |
+|---|---|---|
+| **W6 发版** | ✅ **真成** | PyPI JSON：`vools 0.9.2` / `vools-rx 0.9.1` / `vools-actus 0.11.3` / `vools-bridges 0.9.2`；干净 venv 纯 PyPI 装 → 版本精确匹配；`pip install "vools[actus]"` 后 actus **仍 0.11.3 不降级**；实装元数据 extras 34 条，**约束位 `==` = 0** |
+| **W7-1 pyk** | ❌ **新增假账** | PyPI `vools-pyk` = **0.9.0**（无 0.9.1）；`dist/vools_pyk-0.9.1-*.whl` mtime 仍 `11-30 18:02`、METADATA `Author-email: …@vools.invalid` ⇒ **未重打**；但 `pyk/CHANGELOG.md` 新增 `## [0.9.1] - 2026-12-15` 称"发版时重打并修正作者邮箱"，`VERSIONING.md` 写 `0.9.1 / 0.9.1` |
+| **W7-2/3** | ❌ 未做 | 对照表无 `vools-dll32`/`vools-rhop` 行；`changelog/v0.9.2.md:3` 仍 `2026-12-14` |
+| **W7 附加** | ❌ 过期 | "PyPI 在售"列仍 `0.9.1/0.9.0/0.11.2`，实况 `0.9.2/0.9.1/0.11.3` |
+| **W8 回归** | ❌ 0/3 | 串行复跑 4 红：pinyin×2（`kinds=[]`，文件内 `importorskip/skipif` = 0）、p95 `127.03 <= 50.0`、vault read-only |
+| **W9 证据** | ❌ 未做 | fix 计划 §6 仍写"mouse 单开 5/5 崩"；验收方两次实测 mouse-only **0/5 崩**、both **2/5 崩** |
+| **W10** | ⏸ 未擅改 ✅ | 两处 host 默认值均未动 |
+| **W11** | ❌ 未做 | Actus `requirements.txt` 仍 `vools>=0.9.1` / `vools-actus[keyring]>=0.11.2` |
+| **文档结构** | ⚠️ | `PLAN_ecosystem_fix_20261215.md` 有**两个** `## 7.` |
+
+> 备注：`cc1026a0` 顺手清理 72 个 kotlin/scala 编译产物（`.class`）并解除追踪，属正确操作（构建产物不应入库）。

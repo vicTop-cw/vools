@@ -141,6 +141,14 @@ class TestPinyin:
     """拼音前缀容错（可选 pypinyin）。"""
 
     def test_pinyin_recall_when_enabled(self):
+        """真拼音召回：**必须有 pypinyin**。
+
+        出口条件：`pip install pypinyin` 即回绿（本用例依赖第三方拼音库，
+        无它时 `fuzzy._HAS_PYPINYIN` 为 False，拼音路径按设计零命中 ——
+        那是"优雅降级"的正确定行为，不是本用例要证明的东西）。
+        2026-12-16：原先缺 `importorskip`，干净环境必红（`assert ... in []`）。
+        """
+        pytest.importorskip("pypinyin", reason="拼音召回需可选依赖 pypinyin")
         reg = _mk_registry()
         # 'jiankong'（监控）拼音包含于 '监控文件夹变化' 拼音 → 命中监控动作
         assert "actus.monitor.dir" in _ids(reg.search("jiankong", pinyin=True))
@@ -151,6 +159,8 @@ class TestPinyin:
         assert _ids(reg.search("jiankong")) == []
 
     def test_pinyin_suggest(self):
+        """拼音型纠错建议：**必须有 pypinyin**（出口条件同上例）。"""
+        pytest.importorskip("pypinyin", reason="拼音建议需可选依赖 pypinyin")
         reg = _mk_registry()
         out = reg.suggest("jiankong", use_pinyin=True)
         kinds = [s["kind"] for s in out]

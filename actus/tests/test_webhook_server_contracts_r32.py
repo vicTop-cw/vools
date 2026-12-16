@@ -433,29 +433,28 @@ def test_safe_call_swallows_callback_exception(monkeypatch):
 # 5) 安全默认值
 # ═══════════════════════════════════════════════════════════════════════
 
-def test_default_bind_host_is_all_interfaces_and_signature_off(monkeypatch):
-    """安全审计（已报告，未修）：WebhookServer 默认 `host='0.0.0.0'` + 空 secret，
-    因而 `require_signature=False`。webhook 触发的是**动作执行**，于是默认配置 =
-    「监听所有网卡 + 不校验签名 + 无 IP 白名单」的端点，同网段任何人可触发动作。
+def test_default_bind_host_is_loopback_and_signature_off(monkeypatch):
+    """安全默认（2026-12-16 收紧）：`WebhookServer` 默认 `host='127.0.0.1'`。
 
-    对照：webhook.py 的 `WebhookConfig` 默认 `host='127.0.0.1'` 且默认
-    require_signature=True —— 同一能力两套默认，包装层把安全默认放宽了。
+    修前默认 `0.0.0.0` + 空 secret ⇒ 「监听所有网卡 + 不校验签名 + 无 IP 白名单」，
+    同网段任何人可触发动作执行，且与同包 `WebhookConfig` 的回环默认不一致。
+    owner 2026-12-16 拍板安全优先，默认收紧到回环；需要外部可达时显式传
+    `host='0.0.0.0'` 并配 secret / IP 白名单。
 
-    退步了会怎样：这条钉的是**当前不安全默认**。一旦产品收紧（改 127.0.0.1 或强制
-    secret），本用例会红 —— 那是修好了，请把断言改成安全值并删掉这段说明。
+    退步了会怎样：把默认改回 `0.0.0.0`，本用例第一断言就红。
     """
     monkeypatch.setattr(ws, 'WebhookReceiver', _NoBindReceiver)
     srv = ws.WebhookServer()                 # 全默认参数
 
-    assert srv._host == '0.0.0.0'            # 全网卡可达
-    assert srv._secret == ''                 # 无密钥
+    assert srv._host == '127.0.0.1'          # 安全默认：仅回环可达
+    assert srv._secret == ''                 # 无密钥（签名仍按需显式配）
     srv.start()
     cfg = srv._receiver._config
-    assert cfg.require_signature is False    # 于是签名校验被关闭
-    assert cfg.ip_whitelist == []            # 且没有 IP 白名单
+    assert cfg.require_signature is False    # 空 secret 时签名关闭（既有语义不变）
+    assert cfg.ip_whitelist == []            # 无白名单（既有语义不变）
     srv.stop()
 
-    # 对照：底层 WebhookConfig 的默认是回环地址
+    # 现在两层默认一致：WebhookConfig 也是回环地址
     assert WebhookConfig(require_signature=False).host == '127.0.0.1'
 
 

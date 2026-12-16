@@ -18,17 +18,26 @@
 3. 发布顺序：生态线先（vools / bridges / xl），引擎后（actus）——保证 actus
    上传时其依赖下限已在 PyPI 可得。
 
-## 当前版本对照（2026-12-15）
+## 当前版本对照（2026-12-16）
+
+> **本表纪律**：「PyPI 在售」列的每一格都必须能被 `pip index versions <pkg>`
+> 一条命令复现；**源码版本 ≠ 在售版本**时必须在「说明」里写清差因（未发布 / 待发布）。
+> 2026-12-15 曾出现 `vools-pyk` 行写「0.9.1 / 0.9.1」而 PyPI 实为 0.9.0 的假账，
+> 根因与订正见 `PLAN_ecosystem_closeout_20261216.md` W12/W13。
 
 | 包 | 当前版本 | PyPI 在售 | 说明 |
 |---|---|---|---|
-| **vools** | **0.9.2** | 0.9.1 | 0.9.2：extras 精确 pin → 下限（`vools[actus]` 不再把引擎降级） |
-| **vools-rx** | **0.9.1** | 0.9.0 | 0.9.1：键鼠钩子卸载契约 + 鼠标回调悬垂崩溃（`0xC000041D`）修复 |
-| **vools-actus** | **0.11.3** | 0.11.2 | 0.11.3：`GoRuntime` GOCACHE/GOTMPDIR 兜底 + `TriggerEngine.webhook_port` |
+| **vools** | **0.9.2** | **0.9.2** | 0.9.2：extras 精确 pin → 下限（`vools[actus]` 不再把引擎降级）；2026-12-15 已发 |
+| **vools-rx** | **0.9.1** | **0.9.1** | 0.9.1：键鼠钩子卸载契约 + 鼠标回调悬垂崩溃（`0xC000041D`）修复；2026-12-15 已发 |
+| **vools-actus** | **0.11.3** | **0.11.3** | 0.11.3：`GoRuntime` GOCACHE/GOTMPDIR 兜底 + `TriggerEngine.webhook_port`；2026-12-15 已发 |
 | vools-bridges | 0.9.2 | 0.9.2 | 本轮不动（Go 桥已有兜底；W2 只是把同款搬到引擎路径） |
 | vools-xl | 0.9.1 | 0.9.1 | 本轮不动 |
-| vools-pyk | 0.9.1 | 0.9.1 | 本轮不动 |
+| **vools-pyk** | **0.9.1** | **0.9.1** | 0.9.1：Quinn 22 API / `json_udfs` / `tb_meta` / `vkit` / `tprobe` / `pack_adapters`。2026-12-16 重打（源码 vs 旧 wheel 18 个 .py 逐字节一致、仅作者邮箱修正）并**发布**；PyPI JSON 回读 0.9.1、两件 sha256 MATCH。11-30 旧 wheel 因作者邮箱 `.invalid` 从未发出去 |
+| vools-dll32 | 0.9.0 | 0.9.0 | 生态线成员；本轮不动 |
+| vools-rhop | 0.9.0 | 0.9.0 | 生态线成员（`pyk` 反向依赖 rhop，见 `rhop/` 说明）；本轮不动 |
 
-> 发布批次（2026-12-15，计划 `PLAN_ecosystem_fix_20261215.md`）：**生态线先、引擎后**
-> —— `vools 0.9.2` → `vools-rx 0.9.1` → `vools-actus 0.11.3`。
+> 发布批次（2026-12-15 / 12-16，计划 `PLAN_ecosystem_fix_20261215.md` +
+> `PLAN_ecosystem_release_20261215.md` + `PLAN_ecosystem_closeout_20261216.md`）：
+> **生态线先、引擎后** —— `vools 0.9.2` → `vools-rx 0.9.1` → `vools-actus 0.11.3`
+> → `vools-pyk 0.9.1`（补发）。
 > `vools` 必须先上，否则 `vools[actus]>=0.9.2` 解析不到带新 extras 的元数据。

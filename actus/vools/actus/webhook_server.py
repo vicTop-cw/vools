@@ -27,8 +27,15 @@ class WebhookServer:
     多个 trigger 共享一个 WebhookReceiver 实例，按 event_type 路由。
     """
 
-    def __init__(self, port: int = 8765, host: str = '0.0.0.0',
+    def __init__(self, port: int = 8765, host: str = '127.0.0.1',
                  secret: str = ''):
+        """Webhook 触发器执行器。
+
+        **默认 host 2026-12-16 起收紧为回环地址**（安全优先，owner 拍板）：此前默认
+        `0.0.0.0` + 空 secret ⇒ 同网段任何人可触发动作执行；且与同包 `WebhookConfig`
+        / `create_receiver` 的 `127.0.0.1` 默认不一致。需要外部网卡可达时显式传
+        `host='0.0.0.0'`（并配 `secret` / IP 白名单）。
+        """
         self._port = port
         self._host = host
         self._secret = secret

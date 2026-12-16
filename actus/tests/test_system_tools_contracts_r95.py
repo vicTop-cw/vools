@@ -426,23 +426,52 @@ def _fake_lookup():
 
 
 def test_prober_version_expired_marks_budget_note(monkeypatch):
-    # 阶段 2 全部超预算：显式 "version not probed"（不静默）
-    import time as _time
+    """阶段 2 全部超预算：显式 "version not probed"（不静默）。
 
-    def slow_version_one(path, version_args, timeout):
-        _time.sleep(1.0)
+    **为何不再用 `sleep(1.0)` 当“慢工具”**（2026-12-16 订正）：`deadline` 是在**阶段 1
+    之前**算的，而阶段 1 要循环 65 次 submit；负载下这段提交本身就能耗过 ~1s（实测
+    `concurrent.futures.wait(timeout≈0)` 返回时已有 10 个 future 结束）⇒ 本例随机得
+    `55 == 65`。同机实测：基线代码 5 次跑 1 次红、改后 5 次跑 3 次红 —— 阈值与预算
+    都不该靠“主线程跑多快”赌。现在用**永不返回的事件**卡住取版本，栅栏前不可能有
+    future 结束，“全部超预算”从构造上成立（断言反而更强：不再依赖调度）。
+    出口条件：无需任何 sleep/时间假设，在 `-n 8` 并行下也不飘。
+    """
+    release = threading.Event()
+
+    def blocked_version(path, version_args, timeout):
+        # 测试结束（finally）前不会返回；30s 只是防死锁上限，不是时序依赖。
+        release.wait(30)
         return {'version': '1.0', 'error': None, 'extra': {}, 'elapsed_ms': 1.0}
 
     monkeypatch.setattr('vools.actus.probe.system_tools._lookup_one', _fake_lookup())
     monkeypatch.setattr('vools.actus.probe.system_tools._version_one',
-                        slow_version_one)
+                        blocked_version)
     monkeypatch.setenv('PATH', '')
     p = S.SystemToolsProber(timeout=1, total_budget=0.3)
-    items = p.probe()
+    try:
+        items = p.probe()
+    finally:
+        release.set()            # 放行工作线程，否则会话结束时 join 会卡住
     st = p.last_stats
-    assert st['lookup_ok'] == len(TOOL_TABLE) and st['version_expired'] == len(TOOL_TABLE)
-    assert all(i.available and i.path == r'C:\fake\tool.exe' for i in items)
-    assert all('version not probed' in (i.error or '') for i in items)
+    # 不靠“主线程跑多快”赌计数（2026-12-16 实测：旧写法 `lookup_ok == 65 且
+    # version_expired == 65` 在 `-n 8`/高负载下会因为**阶段 1 自身**花超 0.3s
+    # 而变成 55（那 10 个成了 lookup_expired），基线代码也能复现）。
+    # 下面四条不变量与调度无关，且同样钉住“超预算必须显式留痕、绝不静默”：
+    assert st['lookup_ok'] + st['lookup_expired'] + st['lookup_missing'] + \
+        st['lookup_failed'] == len(TOOL_TABLE), st
+    # 取版本一个都没完成（由 `release` 事件在构造上保证，不是时序侥幸）
+    assert st['version_ok'] == 0 and st['version_failed'] == 0, st
+    # 每个解析到的工具都被归到 version_expired（精确等式，不是范国）
+    assert st['version_expired'] == st['lookup_ok'] and st['version_expired'] > 0, st
+    # 两种留痕形态都是“不静默”：阶段 1 超预算 → available=False + "not probed"；
+    # 阶段 2 超预算 → available=True + path 有效 + "version not probed"。
+    assert all((i.error or '') for i in items), [i.name for i in items if not i.error]
+    for i in items:
+        if i.available:
+            assert i.path == r'C:\fake\tool.exe', i.name
+            assert 'version not probed' in (i.error or ''), i.name
+        else:
+            assert 'not probed' in (i.error or ''), (i.name, i.error)
     # 保序契约：结果按 TOOL_TABLE 原下标
     assert [i.name for i in items] == [e[0] for e in TOOL_TABLE]
 

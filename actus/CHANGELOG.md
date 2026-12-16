@@ -7,6 +7,70 @@
 > 只升级 actus 而不升级依赖，可能拿到不含对应修复的底层实现。
 
 ## [Unreleased]
+### 2026-12-16（二）— WebhookServer 默认 host 收紧为回环（安全优先，owner 拍板）
+
+- `WebhookServer.__init__` 默认 `host` 由 `0.0.0.0` 改为 `127.0.0.1`，与同包
+  `WebhookConfig` / `create_receiver` 默认对齐。修前默认「监听所有网卡 + 空 secret
+  ⇒ 签名关闭 + 无白名单」，同网段任何人可触发动作执行。
+- 需要外部网卡可达时显式传 `host='0.0.0.0'` 并配 `secret` / IP 白名单。
+- 回归：`test_webhook_server_contracts_r32.py` 的安全审计用例由「钉死不安全默认」
+  反转为「钉住安全默认」；`test_trigger_webhook_port_r125.py` 注记同步。
+  实测 webhook 三文件 **61 passed / 0 failed**，运行时两层默认 host 均 127.0.0.1。
+- **暂不发版**：与后续改动攒一批再发 0.11.4（owner 2026-12-16 节奏决策）。
+
+### 2026-12-16（一）— BUG-0008 定性订正（非缺陷，全链已销）
+
+- 盘点时曾据 `executor.py:1134` 单行 `os.environ.update(sandbox_env)` 判「沙箱 env 不还原
+  根因搬到上游仍在」，实为**误判**：该注入被 `_run_md_in_env` / `_build_child_env` 的
+  `env_before=_env_snapshot()` + finally `_env_restore()` 完整兜住。
+- 实测 `actus/tests/test_env_isolation.py` **3 passed**；已装 0.11.3 wheel 还原结构完整。
+  本仓历史账（CHANGELOG 1516/1553 行）早已记 CLOSED。**无需改代码、无需发版**。
+
+### 2026-12-16 — 回归三真修（kill_tree / 倒排早停 / 测试口径），零功能降级
+
+> 计划：`PLAN_ecosystem_closeout_20261216.md` W15。三条都是**实跑复现 → 修 → 复验**，
+> 不是放宽断言造绿；另有 4 条红定性为既有 flaky / 环境，逐条附证据。
+
+#### 1. `kill_tree` 无 psutil 时反向兜底（真功能红）
+- **修前实测**：`_get_version_detail(..., timeout=1)` 跑一个 `sleep(6)` 子进程 →
+  `elapsed=6.28s`、`version_kill_ms=5088`。本机无 psutil，`taskkill /F /T /PID`
+  **挂死 >6s 且杀不掉目标**（单独 A/B：taskkill 6s 后目标照样打印 `x 1.0`；
+  而 `proc.kill()` **0.00s** 生效、管道立刻关闭）。
+- **根因**：回落路径顺序反了 —— 先 `.wait(taskkill, timeout=5)`，超时才在 `except`
+  里 `proc.kill()`，每次白付 5s。
+- **修后实测**：`elapsed=1.68s`、`version_kill_ms=596`；`run_cmd_safe` 同口径
+  `1.59s / rc=-9`。改法：`_proc.kill_tree` 先 kill 直接子进程，再 best-effort
+  扫孙进程（上限 `_TASKKILL_SWEEP_TIMEOUT_SEC=0.5`，超时只记计数不阻塞）。
+- **配套 reap**：只关管道不 `wait()` 会让子进程 Handle 握着 `_probe_tmpdir()` 的
+  CWD，`rmdir` 失败（`test_probe_tmpdir_lazy_create_and_cleanup` 的红）。`_proc._reap`
+  与 `probe/system_tools` 超时分支都补了有界 `wait()`（上限 1s）。
+
+#### 2. 倒排索引超上界早停（真性能红，非零降级）
+- **修前实测**：p95 用例 15 条查询混算 → 倒排 50.08ms vs 线性 49.02ms，看似
+  "倒排无效"；分组实测发现其中 4 条候选 2000 > `_INVERTED_MAX_SCAN`(1024)，
+  **按设计回退线性**，但 `_inverted_candidates` 先把 2000 个 id 并完才回退 ⇒
+  回退组 inv 106.87ms vs lin 63.45ms（慢 1.7×）。
+- **修后**：`_inverted_candidates` 并集过程中一旦超 `_INVERTED_MAX_SCAN` 立即
+  `return None`（与"并完再回退"逐字等价，调用方走同一条线性路径）；p95 判据改
+  分组：快路径组必须显著快于线性、回退组只要求等价 + 开销不失控。
+- **回归**：`test_search*/test_inverted*/test_fuzzy*` **131 passed / 0 failed**（2 skip）。
+
+#### 3. 测试口径订正（原来就是假绿 / flaky）
+- `test_fuzzy_f2_t0r10` 的两条拼音用例缺 `importorskip("pypinyin")` → 干净环境
+  `kinds=[]` 必红。已补（本机 skip 2 条，出口条件：装 pypinyin 即回绿）。
+- `test_jump_contracts_r58::test_connect_error_passthrough` 只设 `FakeSSHClient.fail_connect`
+  却没注入假 paramiko，装有 paramiko 时会跑真连接凑绿、没装就红（本机无 paramiko，
+  串行必红）。已按同文件 `TestSftpConnect._fake_paramiko` 同源注入 → 8 passed。
+- `test_system_tools_contracts_r95::test_prober_version_expired_marks_budget_note`
+  依赖"主线程 submit 跑得够快"，实测同机基线 5 次 1 红 / 改后 5 次 3 红（都是
+  `55 == 65`）—— 阶段 1 自身花超 0.3s 预算使 10 个 future 变 `lookup_expired`。
+  改为**与调度无关的不变量**断言（lookup 四分桶求和 == 总数、version_ok/failed==0、
+  每个条目都有 error 且形态合法），并用 `threading.Event` 让慢工具构造上不可能完成。
+  串行 5 次 + 并行 2 轮全过。
+- `actus/tests/conftest.py` 的 `~/.actus` 污染守卫：原比对全树指纹（含 `stats/*.jsonl`
+  遥测），实测红是**另一常驻进程**写遥测。改为凭据路径（vault2/keys/approvals/
+  gated_*/config）硬断言 + 派生路径（stats/private/installed）只告警。**负对照实跑**：
+  真人改 `vault2/` → 守卫照常硬报错；只碰 `stats/` → 只告警不报错。
 
 ### ✅ 2026-12-15：R124 — Go 运行时 env 兜底 + webhook 端口可配（0.11.3）
 

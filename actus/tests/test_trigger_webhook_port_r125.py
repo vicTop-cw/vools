@@ -10,8 +10,9 @@
   \"status 已是实际端口\" 实测不成立，本轮一并订正）；
 - 不传 `webhook_port` → 行为不变（8765）。
 
-注：`WebhookServer` 默认 host 仍是 '0.0.0.0'（计划 §W4 明确\"不动\"），与
-`WebhookConfig` 的 127.0.0.1 默认不一致 —— 已在 CHANGELOG 登记为待决项。
+注：`WebhookServer` 默认 host 2026-12-16 起收紧为 `127.0.0.1`（owner 拍板安全优先），
+与 `WebhookConfig` 默认一致；需要外部网卡可达时显式传 `host='0.0.0.0'`。本用例显式传
+`webhook_host`，不受默认值变化影响。
 """
 import json
 import os
