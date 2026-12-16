@@ -295,3 +295,49 @@ def test_emit_task_rows_json_and_sqlite(tmp_path):
     con = sqlite3.connect(str(td))
     assert con.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == len(graph.nodes)
     con.close()
+
+
+# ---------------------------------------------------------------------------
+# 对齐 vsql-mbt 12-16 R196-R205（p3 feedback）：sink 结构化透传等四点
+# ---------------------------------------------------------------------------
+
+def test_r197_sink_extended_endpoint_passthrough():
+    """R197：扩展端点（xlsx 等）不再 E_SINK_UNKNOWN——编译器保留执行元数据。"""
+    from vools.sql.vsql.parser import compile_text
+    job = compile_text("SELECT 1;\n--@sink xlsx:'o.xlsx' task=T1 batch=10\nSELECT 2;\n")
+    # sinks 原文透传（修饰符吸附到其后的段；含扩展端点与扩展键）
+    all_sinks = [x for n in job.nodes for x in (getattr(n, "sinks", None) or [])]
+    assert any("xlsx" in (s or "") and "task=T1" in (s or "") for s in all_sinks), all_sinks
+
+
+def test_r197_sink_known_endpoints_still_work():
+    """R197 放宽不破坏已知端点：hive/pg/mail/parquet 依旧编译通过。"""
+    from vools.sql.vsql.parser import compile_text
+    for ep in ("hive", "pg", "mail", "parquet"):
+        job = compile_text("SELECT 1;\n--@sink %s:'t'\nSELECT 2;\n" % ep)
+        all_sinks = [x for n in job.nodes for x in (getattr(n, "sinks", None) or [])]
+        assert all_sinks, ep
+
+
+def test_r197_sink_named_keys_value_domain_kept():
+    """R197 只放宽端点与扩展键；mode/algo 的值域校验保留（fail-closed）。"""
+    import pytest as _pytest
+    from vools.sql.vsql.parser import compile_text
+    with _pytest.raises(Exception) as ei:
+        compile_text("SELECT 1;\n--@sink hive:'t' mode=bogus\nSELECT 2;\n")
+    assert "E_SINK_MODE" in str(ei.value)
+
+
+def test_r201_lint_sink_unknown_downgraded_to_warning():
+    """R201：未知端点不再 error 级——W_SINK_UNKNOWN_ENDPOINT（warning）。
+
+    触发面 = 段内残留的 --@sink 文本（行中缀不被 parser 消费）：
+    正常编译链上修饰符行已被消费，lint 扫不到、不会误报。
+    """
+    from vools.sql.vsql.parser import compile_text
+    from vools.sql.vsql.lint import lint_with_severity
+    job = compile_text("SELECT 1; --@sink xlsx:'o.xlsx'\n")
+    report = lint_with_severity(job, [], ["sqlite"])
+    codes = [f.code for f in report.findings]
+    assert "E_SINK_UNKNOWN" not in codes, codes
+    assert "W_SINK_UNKNOWN_ENDPOINT" in codes, codes

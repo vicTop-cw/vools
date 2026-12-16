@@ -303,7 +303,14 @@ def _parse_transform_spec(spec, ln, path):
 
 
 def _parse_sink_spec(spec, ln, path):
-    """`--@sink`（v2）：`<endpoint>:<target> [k=v ...]`；只校验，不连库不写文件。"""
+    """`--@sink`（v2）：`<endpoint>:<target> [k=v ...]`；只校验，不连库不写文件。
+
+    2026-12-15 对齐 vsql-mbt R197（f97480f）：endpoint 白名单与 per-endpoint
+    参数键约束放宽为**结构化透传**——hive|pg|mail|parquet 之外的扩展端点
+    （xlsx/task 等）与扩展键（task/batch/sheet/note/max_rows 等）不再拒绝，
+    编译器保留执行元数据、由执行器消费。仅保留：空 spec/缺 target 的形态
+    检查，及 mode/algo/name 三个具名键的值域校验（有真实值域约束）。
+    """
     s = spec.strip()
     if not s:
         raise ParseError("%s:%d  [E_SINK_EMPTY] --@sink 需要 `<endpoint>:<target>`"
@@ -313,10 +320,9 @@ def _parse_sink_spec(spec, ln, path):
             "%s:%d  [E_SINK_UNKNOWN] --@sink 需 `<endpoint>:<target>`：%s" % (path, ln, s))
     endpoint, _, rest = s.partition(":")
     endpoint = endpoint.strip().lower()
-    if endpoint not in _SINK_ENDPOINTS:
+    if not endpoint:
         raise ParseError(
-            "%s:%d  [E_SINK_UNKNOWN] --@sink 未知端点：%s（合法：%s）"
-            % (path, ln, endpoint, "|".join(_SINK_ENDPOINTS)))
+            "%s:%d  [E_SINK_UNKNOWN] --@sink 缺少端点：%s" % (path, ln, s))
     parts = rest.strip().split()
     if not parts or not parts[0]:
         raise ParseError(
@@ -342,16 +348,10 @@ def _parse_sink_spec(spec, ln, path):
                 raise ParseError(
                     "%s:%d  [E_SINK_VALUE] name 不能为空：%s" % (path, ln, s))
         else:
-            raise ParseError(
-                "%s:%d  [E_SINK_PARAM] --@sink 未知键：%s" % (path, ln, k))
+            # R197：扩展键（task/batch/sheet/note/max_rows 等）结构化透传，
+            # 由执行器消费——不再 E_SINK_PARAM。
+            pass
         kv[k] = v
-    allowed = {"hive": ("mode",), "pg": ("mode",), "mail": ("algo", "name"),
-               "parquet": ()}[endpoint]
-    extra = set(kv) - set(allowed)
-    if extra:
-        raise ParseError(
-            "%s:%d  [E_SINK_PARAM] %s 不允许多余参数：%s"
-            % (path, ln, endpoint, ",".join(sorted(extra))))
     return s
 
 

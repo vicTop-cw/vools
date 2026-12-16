@@ -301,13 +301,19 @@ def _rule_run_dialect(segs, out):
 
 
 def _rule_sink_unknown(segs, out):
-    """E_SINK_UNKNOWN（SYNTAX §4.11/§6）：sink 端点未知。"""
+    """E_SINK_UNKNOWN（SYNTAX §4.11/§6）：sink 端点未知。
+
+    2026-12-15 对齐 vsql-mbt R197/R201：endpoint 白名单已放宽为结构化
+    透传（扩展端点由执行器消费），未知端点不再报 error——本规则降为
+    提示性 warning（未知端点可能意味着拼写错误，但不阻断编译）。
+    """
     for s in segs:
         for m in re.finditer(r"--@sink\s+([A-Za-z_]\w*)\s*:", s.text or ""):
             if m.group(1).lower() not in _SINK_ENDPOINTS:
                 out.append(LintFinding(
-                    "E_SINK_UNKNOWN", "error", s.line,
-                    "unknown sink endpoint: " + m.group(1)))
+                    "W_SINK_UNKNOWN_ENDPOINT", "warning", s.line,
+                    "sink endpoint not in known set (passed through to executor): "
+                    + m.group(1)))
 
 
 def _rule_transform_param(segs, out):
