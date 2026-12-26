@@ -35,6 +35,12 @@ jobs:
         with:
           ssh-private-key: ${{ secrets.GITCODE_SSH_PRIVATE_KEY }}
 
+      - name: Trust GitCode SSH host key
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh
+          ssh-keyscan -H gitcode.com >> ~/.ssh/known_hosts
+
       - name: Mirror GitHub branches to GitCode (fast-forward only)
         run: |
           set -euo pipefail

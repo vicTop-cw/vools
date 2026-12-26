@@ -11,7 +11,7 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       matrix:
         python-version: ['3.8', '3.9', '3.10', '3.11', '3.12', '3.13']
@@ -41,7 +41,7 @@ jobs:
           path: bridges/coverage.xml
 
   test-actus:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # 全量套件（含 305 条 `slow`）本机实测 ~205s；CI 机器更慢 + 6 个 Python 版本
     # + coverage 开销 ⇒ 给 25 分钟上限（默认 360 分钟太长，卡死时不会及时暴露）。
     timeout-minutes: 25
