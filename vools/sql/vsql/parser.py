@@ -1200,12 +1200,18 @@ class Job(object):
 
     # ---------- 变量求值 ----------
 
-    def eval_vars(self, rt):
+    def eval_vars(self, rt, external=None):
         ctx = CTX()
         # SYNTAX §3：base_ctx 显式建模，只供 bind 期求值；渲染只认 flow_ctx。
         ctx.base = rt.base_ctx()
         self._lazy = set()
+        external = external or {}
+        for ext_name, ext_value in external.items():
+            ctx.put(ext_name, ext_value)
+        override_names = set(external)
         for v in self.var_defs:
+            if v.name in override_names:
+                continue
             if v.kind == "str":
                 ctx.put(v.name, v.value)
             elif v.kind in ("file", "run_file"):
@@ -1708,6 +1714,28 @@ def _default_run_date():
 _RUN_VSQL_RESERVED = ("log", "check", "cache", "sink", "path", "strict")
 
 
+def _external_var_text(value):
+    """把 run_vsql 的 Python 入参转换为模板 CTX 字符串。
+
+    模板 @var/SQL 占位符统一消费字符串；get_months(...).sorted() 等调用可能
+    传入 vicList/VList/list。此类序列按逗号拼接，避免下游继续调用 .split()
+    时出现 ``vicList has no attribute split``。其他对象沿用 CTX.put 的 str()。
+    """
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    is_sequence = isinstance(value, (list, tuple, set, frozenset))
+    if not is_sequence and type(value).__name__ in ("vicList", "VList"):
+        is_sequence = True
+    if is_sequence:
+        try:
+            return ",".join("" if item is None else str(item) for item in value)
+        except Exception:
+            return str(value)
+    return str(value)
+
+
 def run_vsql(content_or_file, run_date=None, dry_run=False, **kwargs):
     """一站式编译 + 变量装配 + 渲染/执行 vsql（Clip 2026-12-21 对齐）。
 
@@ -1732,8 +1760,12 @@ def run_vsql(content_or_file, run_date=None, dry_run=False, **kwargs):
     else:
         job = compile_text(content_or_file, src_path or "<run_vsql>")
 
+    raw_seed = dict(variables)
+    raw_seed["run_date"] = run_date
+    seed = {k: _external_var_text(v) for k, v in raw_seed.items()}
+
     rt = default_runtime(run_date=run_date, log=log,
-                         extra_ns=dict(variables) if variables else None)
+                         extra_ns=dict(raw_seed) if raw_seed else None)
     if strict is None:
         # Clip 2026-12-21 run_vsql 默认执行层 strict；vools default_runtime()
         # 本身仍保持 strict_vars=False 以兼容既有库 API。
@@ -1741,9 +1773,7 @@ def run_vsql(content_or_file, run_date=None, dry_run=False, **kwargs):
     else:
         rt.strict_vars = bool(strict)
 
-    ctx = job.eval_vars(rt)
-    seed = dict(variables)
-    seed["run_date"] = run_date
+    ctx = job.eval_vars(rt, external=seed)
     ctx = ctx.child(seed)
 
     if dry_run:

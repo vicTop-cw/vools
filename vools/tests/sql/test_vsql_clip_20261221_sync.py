@@ -139,6 +139,39 @@ def test_run_vsql_file_path_and_strict_residual():
     assert "${NOPE}" in out2
 
 
+def test_run_vsql_external_values_override_and_feed_dependent_vars():
+    text = (
+        "--@var {\n"
+        "    BASE <- 'fallback' ;\n"
+        "    DERIVED <- BASE ;\n"
+        "}\n"
+        "select '${BASE}' as base_val, '${DERIVED}' as derived_val;"
+    )
+    out = run_vsql(text, run_date="20261130", dry_run=True, strict=True,
+                   BASE=["202611", "202612"])
+    assert "'202611,202612' as base_val" in out
+    assert "'202611,202612' as derived_val" in out
+    assert "fallback" not in out
+
+
+def test_run_vsql_external_viclist_and_none_normalization():
+    class vicList(object):
+        def __init__(self, items):
+            self._items = items
+
+        def __iter__(self):
+            return iter(self._items)
+
+    out = run_vsql(
+        "--@var {\n    Q <- months ;\n}\n"
+        "select '${months}' as m, '${Q}' as q, '${empty}' as e;",
+        run_date="20261130", dry_run=True, strict=True,
+        months=vicList(["202611", "202612"]), empty=None)
+    assert "'202611,202612' as m" in out
+    assert "'202611,202612' as q" in out
+    assert "'' as e" in out
+
+
 def test_run_vsql_dry_run_does_not_call_executor(monkeypatch):
     def boom(*args, **kwargs):
         raise AssertionError("dry_run 不应调用执行器")

@@ -248,3 +248,48 @@ PY
   11 个 manifest 条目对 git HEAD blob 校验 0 差异。补测后：CI 同命令 58 tests、
   `tests/sql` 248 tests（1 Oracle 环境跳过）、真实 Python 3.6.8 同 4 文件 58 tests，
   均 0 failures / 0 errors。
+
+## 9. Clip 12-24 增量对拍（2026-12-26）
+
+- 对 Clip 当前只读真源（`vsql.py` 104396 B / `vsql_runtime.py` 87588 B）与
+  vools 四模块做符号/签名对拍：`parallel.py` 签名 0 差异；`project.py` 保留
+  DagGraph 架构差异；`runtime.py` 的 `date_fmt`/`wait_modify`/`deps_of` CTE
+  过滤/DDL 直通/eval_expr globals 已存在；`parser.py` 差异集中在 Clip 生产
+  配置/连接/密钥（有意不迁）和外部变量语义。
+- 补齐真实缺口（对齐 Clip `vsql.py:_external_var_text` / `Job.eval_vars(external=)` /
+  `run_vsql`）：
+  - `vools/sql/vsql/parser.py` 新增 `_external_var_text`：None→空串、
+    list/tuple/set/frozenset 与 `vicList`/`VList`→逗号拼接字符串；
+  - `Job.eval_vars(rt, external=None)` 预置 external 并跳过同名 `@var` 默认定义，
+    后续 `@var` 依赖表达式可读取外部覆盖值；
+  - `run_vsql` 将 `raw_seed = variables + run_date` 规范化后同时注入
+    `extra_ns`/`eval_vars(external=seed)`/`ctx.child(seed)`；
+  - `vools/tests/sql/test_vsql_clip_20261221_sync.py` 新增 2 例：外部变量覆盖
+    与依赖表达式联动、vicList/None 归一化。
+- 验证（`artifacts/vsql_nonblocking_20261226/`）：
+  - `vools/tests/sql`：419 tests, 0 failures, 0 errors, 0 skipped；
+  - `tests/sql`：248 tests, 0 failures, 0 errors, 1 skipped（Oracle 环境跳过）；
+  - CI 同命令聚焦回归：60 tests；真实 Python 3.6.8：60 tests；均 0 fail/0 error；
+  - 干净重建 wheel（243/18 members，无 `vools-clip`/tests；vsql wheel 含
+    `vsql_runtime.py` 与 `_emitter_core.py`）：
+    - `vools-0.9.2-py3-none-any.whl`：2696840 B，
+      sha256 `2506f9112a06c735f06e63296a575f449998270384efac82fac67077a3e8ae13`；
+    - `vsql-0.9.1-py3-none-any.whl`：105633 B，
+      sha256 `beae1600e6656c003d6ca81e96505b3936ab962657506314f3e1101acb5b4cf7`；
+  - 隔离安装冒烟（含外部 list 覆盖 + 依赖 `@var`）输出 `CLEAN_WHEEL_SMOKE_OK`。
+
+## 10. CI 基础设施修复（2026-12-26）
+
+- `.github/workflows/ci.yml`：`test` / `test-actus` 的 `runs-on` 由
+  `ubuntu-latest` 固定到 `ubuntu-24.04`（3.8–3.13 均有 setup-python 缓存；
+  Ubuntu 26.04 runner 缺 3.8/3.9 导致初始化失败）。提交 `47a21d6e`。
+- `.github/workflows/sync-to-gitcode.yml`：fetch 前增加
+  `ssh-keyscan -H gitcode.com >> ~/.ssh/known_hosts`，修复
+  `Host key verification failed`。
+- GitHub Actions 结果：`Sync to GitCode (mirror)` 成功；`test` 矩阵
+  3.8–3.13 全部通过；`vsql-contract` 成功；仍失败的 `lint` 为
+  `bridges/vools/bridge/md/` 既存 flake8 债，`test-actus` 在收集
+  `tests/test_clipboard_integration.py` 时 `from vools.actus import ClipChangeType`
+  报 `ImportError`（非本轮 vsql 改动），`guards` 为既存问题，`publish` 上传
+  PyPI 返回 `400 File already exists ('vools_bridges-0.9.2-py3-none-any.whl')`。
+  这些剩余失败不在本次 vsql 范围内。

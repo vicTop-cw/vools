@@ -45,12 +45,12 @@
       "source_sha256": "813f21791ba54f99bb575f21f54ad8313f6afb66626a3d7a2b89721f95066fa0"
     },
     {
-      "bytes": 83599,
+      "bytes": 84780,
       "mirror": "packages/vsql/vsql/parser.py",
-      "mirror_sha256": "c1675565c387373ca96295b1fd3abb57e8265d79d6a9a366d19cea6073400c0a",
+      "mirror_sha256": "bb62a667113707bca9ebe55f065c0f84366c1013f939f9bb5ee3a0eb660a660e",
       "name": "parser.py",
       "source": "vools/sql/vsql/parser.py",
-      "source_sha256": "c1675565c387373ca96295b1fd3abb57e8265d79d6a9a366d19cea6073400c0a"
+      "source_sha256": "bb62a667113707bca9ebe55f065c0f84366c1013f939f9bb5ee3a0eb660a660e"
     },
     {
       "bytes": 14875,
