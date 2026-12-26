@@ -32,4 +32,4 @@ sql = job.segments[0].render  # 编译产物
 
 ## 内容一致性
 
-本包是 `vools/sql/vsql/` 的镜像（errors / parser / runtime / emitter / ordinals / plan / parallel + plan_schema.md + 自带 emitter 基座 `_emitter_core.py`）。公开 API（`__all__`）与库内版一致；同步来源见仓库 `vools/sql/vsql/`。
+本包是 `vools/sql/vsql/` 的镜像（errors / parser / runtime / emitter / ordinals / plan / parallel + plan_schema.md + 自带 emitter 基座 `_emitter_core.py`）。公开 API（`__all__`）与库内版一致；`_emitter_core.py` 由 `vools/sql/core/emitter.py` 同步，受 `scripts/sync_vsql_package.py --check` 与 `MIRROR_MANIFEST.json` 校验；其余同步来源见仓库 `vools/sql/vsql/`。

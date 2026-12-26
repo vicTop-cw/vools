@@ -1,0 +1,97 @@
+{
+  "intentional_diff": {
+    "emitter.py": "from ._emitter_core import ... (p3 monolith coexistence)",
+    "emitter_uses_bundled_core": true
+  },
+  "mirrored": [
+    {
+      "bytes": 4496,
+      "mirror": "packages/vsql/vsql/__init__.py",
+      "mirror_sha256": "3a31785982e52b395e1919d3100b794f8165aa084be01bccce0139534bba5d8b",
+      "name": "__init__.py",
+      "source": "vools/sql/vsql/__init__.py",
+      "source_sha256": "3a31785982e52b395e1919d3100b794f8165aa084be01bccce0139534bba5d8b"
+    },
+    {
+      "bytes": 1266,
+      "mirror": "packages/vsql/vsql/errors.py",
+      "mirror_sha256": "8be500ae6a6254c34a120484e101391c8858d4a5bc075baa59e2387dd646b1e0",
+      "name": "errors.py",
+      "source": "vools/sql/vsql/errors.py",
+      "source_sha256": "8be500ae6a6254c34a120484e101391c8858d4a5bc075baa59e2387dd646b1e0"
+    },
+    {
+      "bytes": 19873,
+      "mirror": "packages/vsql/vsql/lint.py",
+      "mirror_sha256": "8b7abea61fcb02b43e555943a4bc48f8be28bd3f9cc5198e22838524eb2b8c8f",
+      "name": "lint.py",
+      "source": "vools/sql/vsql/lint.py",
+      "source_sha256": "8b7abea61fcb02b43e555943a4bc48f8be28bd3f9cc5198e22838524eb2b8c8f"
+    },
+    {
+      "bytes": 13858,
+      "mirror": "packages/vsql/vsql/ordinals.py",
+      "mirror_sha256": "adb8a805ba0c4bb370a93e0f98dd66e20e70fe469700cb7f56980aff6b3005fc",
+      "name": "ordinals.py",
+      "source": "vools/sql/vsql/ordinals.py",
+      "source_sha256": "adb8a805ba0c4bb370a93e0f98dd66e20e70fe469700cb7f56980aff6b3005fc"
+    },
+    {
+      "bytes": 22574,
+      "mirror": "packages/vsql/vsql/parallel.py",
+      "mirror_sha256": "813f21791ba54f99bb575f21f54ad8313f6afb66626a3d7a2b89721f95066fa0",
+      "name": "parallel.py",
+      "source": "vools/sql/vsql/parallel.py",
+      "source_sha256": "813f21791ba54f99bb575f21f54ad8313f6afb66626a3d7a2b89721f95066fa0"
+    },
+    {
+      "bytes": 85508,
+      "mirror": "packages/vsql/vsql/parser.py",
+      "mirror_sha256": "adabfe3df61acc41cb0b4ee4466cc1feb116d7a7bb911aa7c7882007f5cddb1f",
+      "name": "parser.py",
+      "source": "vools/sql/vsql/parser.py",
+      "source_sha256": "adabfe3df61acc41cb0b4ee4466cc1feb116d7a7bb911aa7c7882007f5cddb1f"
+    },
+    {
+      "bytes": 14875,
+      "mirror": "packages/vsql/vsql/plan.py",
+      "mirror_sha256": "7eb8dcdf43554f1037b19a9c3b0633a796e8af443dd5b9467271fb10c015ac12",
+      "name": "plan.py",
+      "source": "vools/sql/vsql/plan.py",
+      "source_sha256": "7eb8dcdf43554f1037b19a9c3b0633a796e8af443dd5b9467271fb10c015ac12"
+    },
+    {
+      "bytes": 10869,
+      "mirror": "packages/vsql/vsql/plan_schema.md",
+      "mirror_sha256": "045f5731eac12a2d8c38b529bd5287a58b3c82da3a82f25b3733151516a7ed56",
+      "name": "plan_schema.md",
+      "source": "vools/sql/vsql/plan_schema.md",
+      "source_sha256": "045f5731eac12a2d8c38b529bd5287a58b3c82da3a82f25b3733151516a7ed56"
+    },
+    {
+      "bytes": 35785,
+      "mirror": "packages/vsql/vsql/project.py",
+      "mirror_sha256": "7634bb15e8f8ce90538fb3556d83e4e495f3258602bf2bf76cec9323565be41c",
+      "name": "project.py",
+      "source": "vools/sql/vsql/project.py",
+      "source_sha256": "7634bb15e8f8ce90538fb3556d83e4e495f3258602bf2bf76cec9323565be41c"
+    },
+    {
+      "bytes": 76592,
+      "mirror": "packages/vsql/vsql/runtime.py",
+      "mirror_sha256": "e1c175915c904efdce12e6fefe6c2a8616e2ee0e561b408a16007446ad4d4e44",
+      "name": "runtime.py",
+      "source": "vools/sql/vsql/runtime.py",
+      "source_sha256": "e1c175915c904efdce12e6fefe6c2a8616e2ee0e561b408a16007446ad4d4e44"
+    },
+    {
+      "bytes": 4269,
+      "mirror": "packages/vsql/vsql/_emitter_core.py",
+      "mirror_sha256": "deb0b67a00c781048f3c667a0dadf5cc531e72d0088dcfab36f7f7864cbd2cdf",
+      "name": "_emitter_core.py",
+      "source": "vools/sql/core/emitter.py",
+      "source_sha256": "deb0b67a00c781048f3c667a0dadf5cc531e72d0088dcfab36f7f7864cbd2cdf"
+    }
+  ],
+  "schema_version": 1
+}

@@ -126,6 +126,7 @@ def job_to_plan(job):
             "check": bool(getattr(seg, "check", False)),
             "check_mode": getattr(seg, "check_mode", None),
             "check_opts": getattr(seg, "check_opts", None) or {},
+            "render": getattr(seg, "render_decl", None),
             "after": [dict(d) for d in (getattr(seg, "afters", None) or [])],
             "transforms": list(getattr(seg, "transforms", None) or []),
             "sinks": list(getattr(seg, "sinks", None) or []),
@@ -237,6 +238,7 @@ def _flat_job_from_plan(plan):
         seg.check = bool(rec.get("check", False))
         seg.check_mode = rec.get("check_mode")
         seg.check_opts = rec.get("check_opts") or {}
+        seg.render_decl = rec.get("render")
         seg.afters = [dict(d) for d in (rec.get("after") or [])]
         seg.transforms = list(rec.get("transforms") or [])
         seg.sinks = list(rec.get("sinks") or [])
@@ -318,6 +320,7 @@ def _nodes_to_plan(nodes):
                 "name": n.name, "line": n.line, "text": n.text,
                 "check": bool(n.check), "check_mode": n.check_mode,
                 "check_opts": n.check_opts or {},
+                "render": getattr(n, "render_decl", None),
                 "save": list(n.save) if n.save else None,
                 "loops": [[ln, lv] for ln, lv in n.loops],
                 "transforms": list(getattr(n, "transforms", []) or []),
@@ -350,6 +353,7 @@ def _nodes_from_plan(nodes):
             seg.check = bool(n.get("check", False))
             seg.check_mode = n.get("check_mode")
             seg.check_opts = n.get("check_opts") or {}
+            seg.render_decl = n.get("render")
             save = n.get("save")
             seg.save = (save[0], save[1]) if save else None
             seg.saves = [tuple(x) for x in n["saves"]] if "saves" in n \

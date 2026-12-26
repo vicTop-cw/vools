@@ -1,0 +1,50 @@
+-- 最小脱敏 fixture：由 Clip 2026-12-21 客户月宽表模板结构抽象而来。
+-- 仅保留占位符展开/动态分区/INSERT 列序/修饰符形态，不使用生产表名或 SQL。
+
+--@var {
+    out_dss_q <- ",".join(["'" + str(x).strip().strip("'\"") + "'" for x in (out_dss if isinstance(out_dss, (list, tuple, set)) else str(out_dss).split(",")) if str(x).strip().strip("'\"")]) ;
+    scan_dss_q <- ",".join(["'" + str(x).strip().strip("'\"") + "'" for x in (scan_dss if isinstance(scan_dss, (list, tuple, set)) else str(scan_dss).split(",")) if str(x).strip().strip("'\"")]) ;
+    TARGET_TBL <- 'demo_share.cust_month_profit_wide' ;
+--}
+
+--@depgate result=off
+--@sql probe
+select 1 as probe_ok
+from demo_src.account_snapshot
+where ds in (${scan_dss_q}) and 1 = 0;
+
+--@sql load
+insert overwrite table ${TARGET_TBL}
+partition (ob_date)
+with month_dim as (
+    select ds,
+           lag(ds) over (order by ds) as prev_ds
+    from (select explode(array(${scan_dss_q})) as ds) date_list
+)
+select m.ds as ob_date,
+       '${DSS}' as batch_tag,
+       size(array(${out_dss_q})) as out_cnt
+from month_dim m
+where m.ds in (${out_dss_q});
+
+--@sql explicit_cols
+insert overwrite table demo_share.out_explicit
+partition (ds='${run_date}') (cust_id, amount)
+select cust_id, amount
+from demo_src.account_snapshot
+where ds='${run_date}';
+
+--@sql implicit_cols
+insert into demo_share.out_implicit
+select cust_id, amount, '${run_date}'
+from demo_src.account_snapshot
+where ds='${run_date}';
+
+--@transform py:demo_mod.normalize
+--@transform col=amount type=decimal(18,2)
+--@sink parquet:/tmp/demo_out.parquet mode=overwrite algo=gzip
+--@sink mail:demo_out name=demo.csv task=demo_task
+--@sql export_seg
+select cust_id, amount
+from demo_share.out_explicit
+where ds='${run_date}';

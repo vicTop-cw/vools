@@ -317,3 +317,33 @@ jobs:
         with:
           packages-dir: bridges/dist
           password: ${{ secrets.PYPI_TOKEN }}
+
+  vsql-contract:
+    name: vsql package sync + Clip lazy contract
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install test runner
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest
+
+      - name: Verify vsql package mirror
+        run: python scripts/sync_vsql_package.py --check
+
+      - name: Run vsql Clip contract tests
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          python -m pytest -q \
+            tests/sql/test_vsql_shim_mirror.py \
+            tests/sql/test_vsql_clip_lazy_contract.py \
+            vools/tests/sql/test_vsql_clip_20261221_sync.py \
+            vools/tests/sql/test_vsql_render_guard.py

@@ -88,6 +88,7 @@
 | `nodes[]`（段） | `transforms` | array\<string\> | `--@transform` 声明（按顺序，原文）；无则 `[]` |
 | `nodes[]`（段） | `sinks` | array\<string\> | `--@sink` 声明（按顺序，原文）；无则 `[]` |
 | `nodes[]`（段） | `dialect` | string\|null | `--@dialect` 归一后的名字（如 `postgres`→`pg`）；未声明为 `null` |
+| `nodes[]`（段） | `render` | string\|null | **2026-12-18 追加**：`--@render` 归一后的声明（`auto` / `none` / `vars=a,b`）；未声明为 `null` |
 | `nodes[]`（段） | `after` | array\<{file,segs}\> | `--@after` 文件级依赖；`segs=[]` 表示整个文件；未声明为 `[]` |
 | `nodes[]`（loop） | `mode` | string\|null | 展开策略：`static`（变量值为字面量且按 `sep` 拆分 ≤100）\| `dynamic`（其它）；`None` = 未标注 |
 | —— | `lineage` | —— | **预留（暂不产出）**：血缘辅助 `reads/writes`，待 vsql-mbt T0r7 定稿后追加 |
@@ -119,7 +120,7 @@
 | `checks` | array | `{key,name,mode,opts,line}` |
 | `statements` | array | `{line,deps[],partitions[],full_table_scan,text,key}`（mbt 契约） |
 | `saves` | array | `{key,mode,target,line}`（堆叠逐条） |
-| `segments` | array | `{key,transforms,sinks,dialect,...}`；`key` 为真源 §5.3 命名 `{名}` / `{名}__N`（无名 loop `loopN__N`） |
+| `segments` | array | `{key,transforms,sinks,dialect,render,...}`；`key` 为真源 §5.3 命名 `{名}` / `{名}__N`（无名 loop `loopN__N`）；`render` 为 `--@render` 声明（旧 plan 缺省 `null`） |
 
 **加性键**（模板路径/根、顶层 `--@dep`、loop 父链与顺序）：`template_path` /
 `template_root` / `deps` / `loops[].parent` / `loops[].order`。按 §7「读取方

@@ -36,12 +36,21 @@ import re
 from .errors import VsqlError, MissingVar, DateUnbound, DateExprError
 
 __all__ = [
-    "Runtime", "default_runtime", "CTX",
+    "Runtime", "default_runtime", "get_months", "CTX",
     "strip_sql_noise", "deps_of", "writes_of", "split_statements",
     "split_cte_select",
     "guard_readonly",
+    "render_sites", "format_render_plan", "check_render_declaration",
+    "verify_rendered_sql", "assert_no_unresolved_render_refs",
+    "protect_render_literals", "restore_render_literals",
     "RunRejected", "RunShapeError", "AssertShapeError", "AssertFailed",
+    "RenderGuardError",
 ]
+
+
+class RenderGuardError(Exception):
+    """渲染闸失败：字面量被改写或仍有未消费的模板引用。"""
+    pass
 
 
 class RunRejected(Exception):
@@ -67,6 +76,18 @@ _REF_BRACED = re.compile(r"\$\{([A-Za-z_]\w*)\}")
 # run_days / run_weeks / run_months（含 _std / 偏移 / &w）
 _DATE_FAMILY_R = re.compile(r"run_(?:date|day|week|month|days|weeks|months)\b")
 _DATE_PH_R = re.compile(r"\$\{([^{}]+)\}|\{([^{}]+)\}")
+# Clip 2026-12-21 日期形态校验（与 vsql-mbt datefmt 同口径）
+_DATE_REF_R = re.compile(
+    r"^run_(?:date|day|days|week|weeks|month|months)(?:_|[-+<>&]|$)")
+_RUN_PREFIX_R = re.compile(
+    r"^run[-_](?:date|day|days|week|weeks|month|months)(?:$|[-_+<>&])")
+_DATE_BUILTIN = set([
+    "run_date_std",
+    "run_week_begin", "run_week_begin_std",
+    "run_week_end", "run_week_end_std",
+    "run_month_begin", "run_month_begin_std",
+    "run_month_end", "run_month_end_std",
+])
 _TMP_DOLLAR = "\x00DOLLAR\x00"
 
 # 伪前缀（不是库名）
@@ -86,6 +107,13 @@ _ALIAS_STOP = set([
     "on", "where", "left", "right", "inner", "outer", "full", "cross",
     "join", "group", "order", "having", "limit", "union", "lateral",
     "tablesample", "distribute", "sort", "cluster", "window", "select",
+])
+
+_SUBQ_ALIAS_STOP = set([
+    "as", "end", "when", "then", "else", "and", "or", "not", "in", "is",
+    "null", "by", "between", "like", "rlike", "values", "with", "case",
+    "distinct", "all", "any", "some", "exists", "from", "set", "insert",
+    "overwrite", "into", "table", "partition", "using", "asc", "desc",
 ])
 
 _INSERT_TGT = re.compile(
@@ -170,13 +198,27 @@ def deps_of(sql):
     **口径 = 全局 `db.table` 扫描**（对齐 Clip `common/vsql.py`，a2_1 Clip-parity 锁定）。
     与 vsql-mbt `analyze/deps.mbt`（**只取 FROM/JOIN 目标**）**不同**——二者是既有分歧，
     见 `docs/PLAN_vsql_align_mbt_v2_20261202.md §9-D9`；本仓不擅自改（会破 Clip parity）。
+
+    2026-12-21 对齐 Clip：剥 `set` 会话语句，裸 FROM 别名、子查询别名和 CTE 名
+    也视为别名列引用，避免 db.table 误判。
     """
     text = strip_sql_noise(sql or "").replace("`", "")
+    text = _strip_set_statements(text)
     aliases = set()
     for m in _FROM_JOIN.finditer(text):
         al = m.group(2)
         if al and al.lower() not in _ALIAS_STOP:
             aliases.add(al.lower())
+        # from cc / join coh：裸表名本身可能是 CTE 名或子查询别名
+        bare = m.group(1)
+        if "." not in bare:
+            aliases.add(bare.lower())
+    # 子查询别名：from (...) t2 / join (...) cc
+    for m in re.finditer(r"\)\s*(?:as\s+)?([A-Za-z_]\w*)", text, re.I):
+        al = m.group(1)
+        if al and al.lower() not in _ALIAS_STOP and al.lower() not in _SUBQ_ALIAS_STOP:
+            aliases.add(al.lower())
+    aliases |= _cte_names(text)
 
     targets = set()
     for m in _INSERT_TGT.finditer(text):
@@ -194,7 +236,7 @@ def deps_of(sql):
             continue
         if db.lower() in aliases:          # a.col / b.col
             continue
-        if low in targets:                 # insert 目标表
+        if low in targets:                 # insert/create 目标表
             continue
         if low not in mark:
             mark.add(low)
@@ -368,7 +410,7 @@ def _parse_part_cols(part_text):
         x = x.strip()
         if not x:
             continue
-        nm = re.split(r"\s+", x, 1)[0]
+        nm = re.split(r"\s+", x, maxsplit=1)[0]
         if "=" in nm:
             raise RunRejected("create table ... partition(...) 暂不支持静态分区：%s" % x)
         pcols.append(nm)
@@ -447,6 +489,292 @@ def guard_readonly(sql, tag="@run"):
     return s
 
 
+# ---------------- 渲染站点 / 渲染闸（对齐 Clip 2026-12-15） ----------------
+
+_RENDER_NUMERIC = re.compile(r"^\d+(?:,\d*)?$")
+_RENDER_ESCAPED_BRACE = re.compile(r"\{\{([^{}]+)\}\}")
+_RENDER_ESCAPED_DOLLAR = re.compile(
+    r"\$\$(?:\{[^}]+\}|[A-Za-z_]\w*)")
+_RENDER_QUOTED_LITERAL = re.compile(r"^['\"]")
+_RENDER_PLACEHOLDER = re.compile(
+    r"\$\{([^}]+)\}|\$([A-Za-z_]\w*)|(?<!\$)\{([^{}]+)\}")
+_DATE_SITE_R = re.compile(
+    r"^run_(?:date|day|days|week|weeks|month|months)(?:$|_|[-+<>&])")
+
+
+def _blank_sql_comments(text):
+    """把 SQL 注释替换成等长空格（保留换行和字符串内容），便于扫描真实站点。"""
+    out = []
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "-" and i + 1 < n and text[i + 1] == "-":
+            j = text.find("\n", i)
+            if j < 0:
+                j = n
+            out.append(" " * (j - i))
+            i = j
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            j = text.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            chunk = text[i:j]
+            out.append("".join("\n" if c == "\n" else " " for c in chunk))
+            i = j
+            continue
+        if ch in ("'", '"', "`"):
+            q = ch
+            j = i + 1
+            while j < n:
+                if text[j] == "\\":
+                    j += 2
+                    continue
+                if text[j] == q:
+                    j += 1
+                    break
+                j += 1
+            out.append(text[i:j])
+            i = j
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _line_col(text, pos):
+    line = text.count("\n", 0, pos) + 1
+    k = text.rfind("\n", 0, pos)
+    return line, pos - k
+
+
+def _spans_overlap(a, b):
+    return a[0] < b[1] and b[0] < a[1]
+
+
+def render_sites(text):
+    """扫描段正文，返回 {'refs': [...], 'literals': [...]}。
+
+    refs: 真正会交给 formatter 的变量/日期/表达式。
+    literals: 必须原样保留的数字量词、{{...}} 转义、引号型 Map/JSON。
+    每项含 expr/full/kind/line/col；literal 另含 expect（渲染后应呈现的文本）。
+    """
+    text = text or ""
+    scan = _blank_sql_comments(text)
+    protected = []
+    for m in _RENDER_ESCAPED_BRACE.finditer(scan):
+        protected.append(m.span())
+    for m in _RENDER_ESCAPED_DOLLAR.finditer(scan):
+        protected.append(m.span())
+
+    refs, literals = [], []
+    for m in _RENDER_ESCAPED_BRACE.finditer(scan):
+        inner = m.group(1)
+        ln, col = _line_col(text, m.start())
+        # vools D4（SYNTAX §3）：`{{...}}` 内容含 `$` 时花括号保字面（不反转义）。
+        expect = ("{{" + inner + "}}") if "$" in inner else ("{" + inner + "}")
+        item = {"expr": inner, "full": m.group(0), "kind": "escaped_literal",
+                "line": ln, "col": col, "start": m.start(), "end": m.end(),
+                "expect": expect}
+        literals.append(item)
+
+    for m in _RENDER_ESCAPED_DOLLAR.finditer(scan):
+        whole = m.group(0)
+        ln, col = _line_col(text, m.start())
+        literals.append({"expr": whole[1:], "full": whole,
+                         "kind": "escaped_dollar", "line": ln, "col": col,
+                         "start": m.start(), "end": m.end(),
+                         "expect": whole[1:]})
+
+    for m in _RENDER_PLACEHOLDER.finditer(scan):
+        span = m.span()
+        skipped = False
+        for p in protected:
+            if _spans_overlap(span, p):
+                skipped = True
+                break
+        if skipped:
+            continue
+        expr = (m.group(1) or m.group(2) or m.group(3) or "").strip()
+        if not expr:
+            continue
+        ln, col = _line_col(text, m.start())
+        is_bare = bool(m.group(3))
+        if is_bare and _RENDER_NUMERIC.match(expr):
+            literals.append({"expr": expr, "full": m.group(0),
+                             "kind": "numeric_quantifier", "line": ln, "col": col,
+                             "start": m.start(), "end": m.end(),
+                             "expect": "{" + expr + "}"})
+            continue
+        if is_bare and _RENDER_QUOTED_LITERAL.match(expr):
+            literals.append({"expr": expr, "full": m.group(0),
+                             "kind": "quoted_literal", "line": ln, "col": col,
+                             "start": m.start(), "end": m.end(),
+                             "expect": "{" + expr + "}"})
+            continue
+        if _DATE_SITE_R.match(expr) or Runtime._is_date_expr(expr) \
+                or expr in _DATE_BUILTIN:
+            kind = "date_expr"
+        elif re.match(r"^[A-Za-z_]\w*$", expr):
+            kind = "variable"
+        else:
+            kind = "expression"
+        refs.append({"expr": expr, "full": m.group(0), "kind": kind,
+                     "line": ln, "col": col})
+    return {"refs": refs, "literals": literals}
+
+
+def format_render_plan(sites, file_path="", seg="", seg_line=0):
+    """把段级渲染清单压成一行日志，便于执行前定位。"""
+    refs = sites.get("refs") or []
+    lits = sites.get("literals") or []
+    base = max(0, int(seg_line or 0) - 1)
+
+    def loc(s):
+        return "L%dC%d" % (base + s["line"], s["col"])
+
+    ref_txt = []
+    for s in refs:
+        expr = s["expr"]
+        if len(expr) > 48:
+            expr = expr[:45] + "..."
+        ref_txt.append("%s@%s(%s)" % (expr, loc(s), s["kind"]))
+    lit_txt = []
+    for s in lits:
+        expr = s["expr"]
+        if len(expr) > 32:
+            expr = expr[:29] + "..."
+        lit_txt.append("{%s}@%s(%s)" % (expr, loc(s), s["kind"]))
+    return "[render] file=%s seg=%s line=%d vars=%s literals=%s" % (
+        os.path.basename(file_path or "") or "-", seg or "-", seg_line or 0,
+        ",".join(ref_txt) or "-", ",".join(lit_txt) or "-")
+
+
+def check_render_declaration(decl, sites):
+    """校验可选 --@render auto|none|vars=a,b 与实际引用是否一致。"""
+    if decl is None or str(decl).strip().lower() == "auto":
+        return
+    d = str(decl).strip()
+    low = d.lower()
+    actual = []
+    seen = set()
+    for s in sites.get("refs") or []:
+        if s["expr"] not in seen:
+            seen.add(s["expr"])
+            actual.append(s["expr"])
+    if low == "none":
+        if actual:
+            raise RenderGuardError(
+                "--@render none 但段内存在渲染引用：%s" % ",".join(actual))
+        return
+    m = re.match(r"(?is)^vars\s*=\s*(.*)$", d)
+    if not m:
+        raise RenderGuardError("非法 --@render 声明：%s" % d)
+    declared = []
+    for x in m.group(1).split(","):
+        x = x.strip()
+        if x and x not in declared:
+            declared.append(x)
+    missing = [x for x in actual if x not in declared]
+    extra = [x for x in declared if x not in seen]
+    if missing or extra:
+        parts = []
+        if missing:
+            parts.append("未声明的实际引用=" + ",".join(missing))
+        if extra:
+            parts.append("声明了但未出现=" + ",".join(extra))
+        raise RenderGuardError("--@render vars 与实际不一致：" + "；".join(parts))
+
+
+def protect_render_literals(text, sites):
+    """在多轮渲染前把原始字面量替换为无花括号占位符。
+
+    返回 (masked, restore)。按 start 倒序替换，避免位置漂移。
+    """
+    restore = []
+    out = text
+    items = [s for s in (sites.get("literals") or [])
+             if s.get("start") is not None and s.get("end") is not None]
+    items.sort(key=lambda s: s["start"], reverse=True)
+    for i, s in enumerate(items):
+        key = "\x00RL%d\x00" % i
+        restore.append((key, s.get("expect") or s.get("full")))
+        out = out[:s["start"]] + key + out[s["end"]:]
+    return out, restore
+
+
+def restore_render_literals(text, restore):
+    out = str(text)
+    for key, val in restore:
+        out = out.replace(key, val)
+    return out
+
+
+def _literal_expect_counts(sites):
+    counts = {}
+    for s in sites.get("literals") or []:
+        want = s.get("expect") or s.get("full")
+        counts[want] = counts.get(want, 0) + 1
+    return counts
+
+
+def _remove_expected_literals(sql, sites):
+    """把已核验的字面量从待检查文本中挖掉，避免转义变量被误报为残留。"""
+    out = sql
+    wants = sorted(_literal_expect_counts(sites).items(),
+                   key=lambda kv: len(kv[0]), reverse=True)
+    for want, n in wants:
+        for _i in range(n):
+            j = out.find(want)
+            if j < 0:
+                break
+            out = out[:j] + (" " * len(want)) + out[j + len(want):]
+    return out
+
+
+def verify_rendered_sql(raw_sql, rendered, sites=None, strict=True,
+                       file_path="", seg="", seg_line=0):
+    """渲染后闸：字面量数量不得减少；严格模式不得残留模板引用。"""
+    sites = sites if sites is not None else render_sites(raw_sql)
+    rendered = str(rendered or "")
+    base = max(0, int(seg_line or 0) - 1)
+    for want, n in _literal_expect_counts(sites).items():
+        got = rendered.count(want)
+        if got < n:
+            sample = ""
+            for s in sites.get("literals") or []:
+                if (s.get("expect") or s.get("full")) == want:
+                    sample = "（%s@L%dC%d %s）" % (
+                        s.get("full"), base + s["line"], s["col"], s["kind"])
+                    break
+            raise RenderGuardError(
+                "渲染字面量丢失：期望至少 %d 个 %s，实际 %d 个%s"
+                % (n, want, got, sample))
+    if strict:
+        masked_sql = _remove_expected_literals(rendered, sites)
+        left = render_sites(masked_sql).get("refs") or []
+        if left:
+            details = []
+            for s in left[:8]:
+                details.append("%s@L%dC%d" % (s["full"], base + s["line"], s["col"]))
+            raise RenderGuardError(
+                "渲染后仍有未消费模板引用：%s%s"
+                % (",".join(details), " ..." if len(left) > 8 else ""))
+    return rendered
+
+
+def assert_no_unresolved_render_refs(sql, strict=True):
+    """直接执行 SQL 的入口检查（无渲染前字面量清单时使用）。"""
+    if not strict:
+        return sql
+    left = render_sites(sql).get("refs") or []
+    if left:
+        details = []
+        for s in left[:8]:
+            details.append("%s@L%dC%d" % (s["full"], s["line"], s["col"]))
+        raise RenderGuardError("SQL 含未渲染模板引用：%s" % ",".join(details))
+    return sql
+
+
 def _to_std_date(dt):
     """yyyyMMdd -> yyyy-MM-dd；其它格式原样返回。"""
     s = str(dt or "").strip()
@@ -466,6 +794,37 @@ def _day_add(dt, n=0, fmt=None):
     f = "%Y-%m-%d" if "-" in s else "%Y%m%d"
     d = datetime.datetime.strptime(s[:10], f).date() + datetime.timedelta(days=int(n or 0))
     return d.strftime(fmt or f)
+
+def _date_fmt(dt, fmt="%y%m%d"):
+    """@var 日期格式化：默认 yyMMdd，用于附件名等非 SQL 场景。"""
+    s = str(dt or "").strip()
+    f = "%Y-%m-%d" if "-" in s else "%Y%m%d"
+    import datetime
+    d = datetime.datetime.strptime(s[:10], f).date()
+    return d.strftime(fmt or "%y%m%d")
+
+
+def _strip_set_statements(text):
+    """去掉 `set k=v;` / `set k=v` 会话设置段。"""
+    return re.sub(r"(?im)(^|;)\s*set\s+[^\n;]+(?=;|$)", r"\1 ", text)
+
+
+def _cte_names(text):
+    """收集 WITH 子句的 CTE 名。"""
+    names = set()
+    for m in re.finditer(
+            r"(?:\bwith|,)\s*([A-Za-z_]\w*)\s+as\s*\(", text, re.I):
+        names.add(m.group(1).lower())
+    return names
+
+
+def _inner_head(rest):
+    """rest 以 '(' 开头时，返回括号内去前导空白/注释后的首词（小写）。"""
+    if not rest.startswith("("):
+        return ""
+    inner = _skip_lead(rest[1:])
+    m = re.match(r"[A-Za-z_]\w*", inner)
+    return m.group(0).lower() if m else ""
 
 
 class Runtime(object):
@@ -493,7 +852,7 @@ class Runtime(object):
                  get_weeks=None, get_modify_times=None, formatter=None,
                  prod_today=None, run_date=None, log=None, tz_offset_hours=0,
                  extra_ns=None, check_rule_fn=None, check_inline_fn=None,
-                 spark=None):
+                 spark=None, strict_vars=False):
         self._vdf = vdf
         self._vpg = vpg
         self._get_months = get_months
@@ -510,6 +869,9 @@ class Runtime(object):
         self._check_rule_fn = check_rule_fn
         self._check_inline_fn = check_inline_fn
         self._spark = spark
+        # 对齐 Clip：strict_vars=True 时执行层按 strict 渲染并拒绝残留模板引用；
+        # vools 既有 SYNTAX §3 默认行为是 lenient 透传，故默认 False 保持兼容。
+        self.strict_vars = bool(strict_vars)
 
     # ---------- 执行 ----------
 
@@ -706,6 +1068,9 @@ class Runtime(object):
         mc = _CREATE_HDR.match(head)
         if mc:
             rest = head[mc.end():].lstrip()
+            # 列定义 DDL：括号内首词不是 select/with/values，直接原文执行
+            if rest[:1] == "(" and _inner_head(rest) not in ("select", "with", "values"):
+                return self.run_sql(head)
             # 容许 as 前缀：create ... as select / as with ... select
             # （用 \b 边界，"asset" 等标识符不会被误剥）
             m_as = re.match(r"^as\b", rest, re.I)
@@ -879,6 +1244,38 @@ class Runtime(object):
             self.log("[check] 还有 %d 张表未更新，%ds 后重试" % (len(fails), interval))
             time.sleep(interval)
 
+    def wait_modify(self, table, need, interval=120, tries=15):
+        """等待表最新分区修改时间达到 need（yyyy-MM-dd HH:MM:SS）。"""
+        import time
+        interval = max(1, int(interval or 120))
+        tries = max(1, int(tries or 15))
+        last = None
+        for attempt in range(1, tries + 1):
+            try:
+                df = self._get_modify_times(table)
+                if hasattr(df, "limit"):
+                    rows = df.limit(1).collect()
+                elif hasattr(df, "orderBy"):
+                    rows = df.orderBy("modify_time", ascending=False).limit(1).collect()
+                else:
+                    rows = list(df)[:1]
+                if rows:
+                    row = rows[0]
+                    last = row.get("modify_time") if hasattr(row, "get") else row["modify_time"]
+                if last is not None and str(last)[:19] >= str(need)[:19]:
+                    self.log("[wait_modify] %s 已更新：%s >= %s（第 %d 次）"
+                             % (table, str(last)[:19], str(need)[:19], attempt))
+                    return str(last)
+            except Exception as e:
+                last = "ERR " + str(e)[-180:]
+            if attempt < tries:
+                self.log("[wait_modify] %s last=%s，%ds 后重试（%d/%d）"
+                         % (table, str(last)[:19] if last is not None else None,
+                            interval, attempt, tries))
+                time.sleep(interval)
+        raise RuntimeError("源表 %s 未更新到 %s（已试 %d 次，间隔 %ds），last=%s"
+                           % (table, need, tries, interval, last))
+
     # ---------- 变量表达式 ----------
 
     def namespace(self, ctx):
@@ -888,7 +1285,10 @@ class Runtime(object):
         return ns
 
     def eval_expr(self, expr, ctx):
-        val = eval(expr, {"__builtins__": dict(_SAFE_BUILTINS)}, self.namespace(ctx))
+        # 合并为单一 globals，兼容 Python 3.11+ 推导式作用域
+        eval_globals = {"__builtins__": dict(_SAFE_BUILTINS)}
+        eval_globals.update(self.namespace(ctx))
+        val = eval(expr, eval_globals)
         if val is None:
             return ""
         if isinstance(val, (list, tuple, set)):
@@ -914,6 +1314,113 @@ class Runtime(object):
             return re.sub(r"\{([A-Za-z_]\w*)\}",
                           lambda m: str(kw.get(m.group(1), m.group(0))), text)
 
+    # ---------- 日期表达式形态（Clip 2026-12-21 对齐） ----------
+
+    @staticmethod
+    def _is_date_expr(expr):
+        expr = (expr or "").strip()
+        return bool(_DATE_REF_R.match(expr)) or expr in _DATE_BUILTIN
+
+    @staticmethod
+    def date_expr_problem(expr):
+        """返回 E_DATE_EXPR 原因；合法/非日期表达式返回空串。
+
+        对齐 Clip `vsql_runtime.py::date_expr_problem` / vsql-mbt datefmt：
+        这里只校验形态与范围，真正的日历运算仍交 formatEx。
+        """
+        s = (expr or "").strip()
+        if not s.startswith("run_"):
+            return ""
+        rest = s[4:]
+        m = re.match(r"^(days|weeks|months)(.*)$", rest)
+        if m:
+            kind, after = m.group(1), m.group(2)
+            if after.startswith("_std"):
+                after = after[4:]
+            m2 = re.match(r"^([<>])(\d+)(.*)$", after)
+            if not m2:
+                return "日期列表必须为 run_days>N / run_weeks<N&w / run_months>N&d"
+            count = int(m2.group(2))
+            tail = m2.group(3)
+            wd = None
+            ma = re.match(r"^&(\d+)$", tail)
+            if ma:
+                wd = int(ma.group(1))
+            elif tail:
+                return "日期列表后缀非法: " + tail
+            if count == 0:
+                return "日期列表 count 不能为 0"
+            if kind == "weeks" and wd is not None and not 1 <= wd <= 7:
+                return "run_weeks 的星期 &w 必须在 1..7"
+            if kind == "months" and wd is not None and not 1 <= wd <= 31:
+                return "run_months 的日 &d 必须在 1..31"
+            return ""
+
+        m = re.match(r"^(date|day|week|month)(.*)$", rest)
+        if not m:
+            return ""
+        kind, after = m.group(1), m.group(2)
+        be = 0
+        if after.startswith("_begin"):
+            be = 1
+            after = after[6:]
+        elif after.startswith("_end"):
+            be = -1
+            after = after[4:]
+        if after.startswith("_std"):
+            after = after[4:]
+        off = None
+        mo = re.match(r"^([+-]\d+)", after)
+        if mo:
+            off = int(mo.group(1))
+            after = after[mo.end():]
+        wd = None
+        ma = re.match(r"^&(\d+)$", after)
+        if ma:
+            wd = int(ma.group(1))
+            after = ""
+        if after:
+            return "日期表达式后缀非法: " + after
+        if kind in ("date", "day") and (be != 0 or wd is not None):
+            return "run_date/run_day 不支持 _begin/_end 或 &K 截断组"
+        if kind == "week" and wd is not None and not 1 <= wd <= 7:
+            return "run_week 的星期 &w 必须在 1..7"
+        if kind == "month" and wd is not None and not 1 <= wd <= 31:
+            return "run_month 的日 &d 必须在 1..31"
+        if kind in ("week", "month") and off is None and be == 0:
+            return "run_week/run_month 需要显式偏移（如 run_week-1、run_month-1）或 _begin/_end"
+        return ""
+
+    @staticmethod
+    def date_expr_base_name(expr):
+        """日期表达式的绑定族名（对齐 Clip date_expr_base_name）。"""
+        s = (expr or "").strip()
+        m = re.match(r"^run_(days)(?:_std)?[<>]\d+", s)
+        if m:
+            return "run_date"
+        m = re.match(r"^run_(weeks)(?:_std)?[<>]\d+", s)
+        if m:
+            return "run_week"
+        m = re.match(r"^run_(months)(?:_std)?[<>]\d+", s)
+        if m:
+            return "run_month"
+        m = re.match(r"^run_(date|day|week|month)(?:_(begin|end))?", s)
+        if not m:
+            return ""
+        base = "run_" + m.group(1)
+        if m.group(2):
+            base += "_" + m.group(2)
+        return base
+
+    def leftovers(self, out):
+        """渲染后仍未消费的变量名 / run 日期族（strict 收尾检查用）。"""
+        left = []
+        for m in _RENDER_PLACEHOLDER.finditer(out or ""):
+            expr = (m.group(1) or m.group(2) or m.group(3) or "").strip()
+            if re.match(r"^[A-Za-z_]\w*$", expr) or _RUN_PREFIX_R.match(expr):
+                left.append(expr)
+        return sorted(set(left))
+
     @staticmethod
     def refs_of(text):
         """取出 $X / ${X} 引用名（$$ 视作转义；`{{…$…}}` 花括号内的 `${X}` 也算）。"""
@@ -932,38 +1439,75 @@ class Runtime(object):
         ns = {"run_date": self.run_date,
               "run_date_std": _to_std_date(self.run_date),
               "day_add": _day_add,
+              "date_fmt": _date_fmt,
               "get_months": self._get_months,
               "get_days": self._get_days,
               "get_weeks": self._get_weeks,
+              "wait_modify": self.wait_modify,
               "vDF": self._vdf, "vPg": self._vpg}
         ns.update(self._extra_ns)
         return ns
 
-    def render(self, text, flow_ctx, mode="lenient"):
+    def render(self, text, flow_ctx, mode=None, check_leftover=True):
         """SYNTAX §3/§3.1 双上下文渲染。
 
-        - `lenient`（默认）：只替换 `${X} ∈ flow_ctx`，其余原样透传（上层预渲染；
+        - `mode=None`（默认）：随 `self.strict_vars`（vools 默认 False=lenient）。
+        - `lenient`：只替换 `${X} ∈ flow_ctx`，其余原样透传（上层预渲染；
           未绑定由 lint `W_VAR_UNBOUND` 软提示）。
         - `strict`（执行层）：未绑定普通占位符抛 `MissingVar`；用 run_date* 日期
           占位符却未显式绑定 `run_date` 抛 `DateUnbound`（E_DATE_UNBOUND）；
           日期表达式非法/无法落地（渲染后仍残留）抛 `DateExprError`（E_DATE_EXPR）。
+        `check_leftover=False` 跳过渲染后日期残留检查（兼容 Clip 调用形态）。
         """
-        strict = (str(mode).lower() == "strict")
+        if mode is None:
+            strict = bool(self.strict_vars)
+        else:
+            strict = (str(mode).lower() == "strict")
         ctx = flow_ctx
         masked, store = _mask_escapes(text)
         kept = {}        # 哨兵 -> 未绑定占位符原文
         unbound = set()  # strict：未绑定的普通占位符名
+        bad_dates = {}   # lenient：形态非法的日期占位符原样保留
 
-        # strict 预检（SYNTAX §3.1）：用 run_date* 日期占位符但 flow_ctx 无显式
-        # `run_date <- run_date` 绑定 → 执行层拒绝。
-        if strict and "run_date" not in ctx:
-            seen = [m.group(0) for m in _DATE_PH_R.finditer(text)
-                    if _DATE_FAMILY_R.match(m.group(1) or m.group(2))]
-            if seen:
+        if strict:
+            # Clip 2026-12-21：先校验日期表达式形态/绑定。必须在 _mask_escapes
+            # 之后扫描，避免把 `$${run_date-1}` / `{{run_date-1}}` 字面误判。
+            missing_dates = []
+            missing_vars = []
+            for m in _RENDER_PLACEHOLDER.finditer(masked):
+                expr = (m.group(1) or m.group(2) or m.group(3) or "").strip()
+                if not expr or re.match(r"^\d+(?:,\d*)?$", expr) \
+                        or expr[:1] in ("'", '"'):
+                    continue
+                problem = self.date_expr_problem(expr)
+                if problem:
+                    raise DateExprError("E_DATE_EXPR %s: %s" % (expr, problem))
+                if self._is_date_expr(expr):
+                    if "run_date" not in ctx:
+                        base = self.date_expr_base_name(expr)
+                        if base == "run_date" or not self.run_date:
+                            missing_dates.append(expr)
+                    continue
+                if re.match(r"^[A-Za-z_]\w*$", expr) and expr not in ctx:
+                    missing_vars.append(expr)
+            if missing_dates:
                 raise DateUnbound(
-                    "run_date* placeholder without explicit "
-                    "`run_date <- run_date` binding: "
-                    + ", ".join(sorted(set(seen))[:5]))
+                    "E_DATE_UNBOUND 缺少 base 日期，或 run_date* 未在 @var "
+                    "显式绑定 run_date <- run_date ;: "
+                    + ", ".join(sorted(set(missing_dates))[:5]))
+            if missing_vars:
+                raise MissingVar(";".join(sorted(set(missing_vars))))
+        else:
+            # vools 保留既有 lenient 语义（未绑定引用透传），但非法日期表达式
+            # 不再交 formatEx 做半渲染，而是原样保留供上层/人工修复。
+            def _keep_bad_date(m):
+                expr = (m.group(1) or m.group(2) or m.group(3) or "").strip()
+                if expr and self.date_expr_problem(expr):
+                    key = "\x00D%d\x00" % len(bad_dates)
+                    bad_dates[key] = m.group(0)
+                    return key
+                return m.group(0)
+            masked = _RENDER_PLACEHOLDER.sub(_keep_bad_date, masked)
 
         def keep(token, name=None):
             key = "\x00U%d\x00" % len(kept)
@@ -982,7 +1526,14 @@ class Runtime(object):
 
         def _braced(m):
             n = m.group(1)
-            return ("{%s}" % n) if n in ctx else keep(m.group(0), n)
+            if n in ctx:
+                return "{%s}" % n
+            # Clip 2026-12-21：非 run_date 族日期（week/month/day 系）在 strict
+            # 下允许以 Runtime.run_date 为基准，不强制显式 run_date 绑定。
+            if (strict and self.run_date and self._is_date_expr(n)
+                    and self.date_expr_base_name(n) != "run_date"):
+                return "{%s}" % n
+            return keep(m.group(0), n)
         t = re.sub(r"\$\{([A-Za-z_]\w*)\}", _braced, masked)
 
         # `${<非纯标识符>}`（如日期表达式 `${run_date-1}` / `${run_month-1&1}`）：
@@ -993,24 +1544,31 @@ class Runtime(object):
 
         def _plain(m):
             n = m.group(1)
-            return ("{%s}" % n) if n in ctx else keep(m.group(0), n)
+            if n in ctx:
+                return "{%s}" % n
+            if (strict and self.run_date and self._is_date_expr(n)
+                    and self.date_expr_base_name(n) != "run_date"):
+                return "{%s}" % n
+            return keep(m.group(0), n)
         t = re.sub(r"\$([A-Za-z_]\w*)", _plain, t)
 
         out = self.formatter(t, ctx)
 
         # strict：渲染后仍残留 run_date* 占位符 → 日期表达式非法/无法落地。
         # 在还原字面花括号哨兵之前判定，避免 `{{run_date}}` 字面被误判。
-        if strict:
+        if strict and check_leftover:
             for m in _DATE_PH_R.finditer(out):
                 if _DATE_FAMILY_R.match(m.group(1) or m.group(2)):
                     raise DateExprError(
-                        "unresolved date expression: " + m.group(0))
+                        "E_DATE_EXPR unresolved date expression: " + m.group(0))
 
         out = out.replace("\x00DOLLAR\x00", "$")
         # 反向还原：花括号掩码值里可内嵌 $$ 掩码键，先还原花括号、再还原 $$ 键。
         for k, v in list(store.items())[::-1]:
             out = out.replace(k, v)
         for k, v in kept.items():
+            out = out.replace(k, v)
+        for k, v in bad_dates.items():
             out = out.replace(k, v)
 
         if strict and unbound:
@@ -1284,3 +1842,20 @@ def default_runtime(run_date=None, log=None, extra_ns=None):
                    get_weeks=gw, get_modify_times=gmt,
                    run_date=run_date, log=log, tz_offset_hours=tz,
                    extra_ns=extra_ns)
+
+
+def get_months(*args, **kwargs):
+    """兼容层日期工具出口（Clip 2026-12-21 不保证 star-import 导出）。
+
+    实际实现由运行环境注入：优先复用 `default_runtime().base_ctx()["get_months"]`
+    （vdate / vools / monolith 发现的函数）；不可用时明确报错，不静默返回错误值。
+    """
+    fn = None
+    try:
+        fn = default_runtime().base_ctx().get("get_months")
+    except Exception:
+        fn = None
+    if fn is None:
+        raise VsqlError(
+            "get_months 不可用：请显式从 vdate 导入，或注入 Runtime(get_months=...)")
+    return fn(*args, **kwargs)

@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68", "wheel"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -11,7 +11,8 @@ authors = [
 ]
 description = "Python 函数式编程工具集"
 readme = "README.md"
-license = { file = "LICENSE" }
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.6",
@@ -22,7 +23,6 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
-    "License :: OSI Approved :: Apache Software License",
     "Operating System :: OS Independent",
     "Operating System :: Microsoft :: Windows",
     "Intended Audience :: Developers",
@@ -118,8 +118,12 @@ vools = "vools.__main__:main"
 
 # ============ setuptools: 自动发现所有包 ============
 [tool.setuptools.packages.find]
-include = ["vools*"]
+include = ["vools", "vools.*"]
 exclude = [
+    "vools-clip",
+    "vools-clip.*",
+    "vools.tests",
+    "vools.tests.*",
     "vools.__pycache__",
     "vools.*.__pycache__",
     "vools.dll32*",

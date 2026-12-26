@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68", "wheel"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -10,7 +10,8 @@ authors = [
 ]
 description = "vsql（SQL 注解 DSL 编译器）—— 独立顶层包，p3 monolith vools.py 共存版"
 readme = "README.md"
-license = { file = "LICENSE" }
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.6",
@@ -32,6 +33,11 @@ dependencies = []
 [project.urls]
 "Homepage" = "https://github.com/vicTop-cw/vools"
 "Repository" = "https://github.com/vicTop-cw/vools"
+
+[tool.setuptools]
+# Clip 懒加载契约 `from vsql_runtime import default_runtime`
+# 由顶层最小 shim 提供，逻辑仍只在 vsql/runtime.py 一份。
+py-modules = ["vsql_runtime"]
 
 [tool.setuptools.packages.find]
 include = ["vsql*"]

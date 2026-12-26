@@ -42,7 +42,7 @@ _LOOP_DYNAMIC_CAP = 5000
 # 已知注解名；`@run` 家族按前缀放行。其余 `--@x` 为未知注解（透传 + W_UNKNOWN_ANNOTATION）。
 KNOWN_ANNOTATIONS = frozenset([
     "block", "loop", "endloop", "var", "check", "depgate", "resgate",
-    "sql", "save", "after", "transform", "sink", "dialect",
+    "sql", "save", "after", "transform", "sink", "dialect", "render",
 ])
 
 _ANN_RE = re.compile(r"^\s*--@([A-Za-z_][A-Za-z0-9_]*)")

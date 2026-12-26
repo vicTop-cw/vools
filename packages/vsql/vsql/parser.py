@@ -40,10 +40,12 @@ DSL（薄层，注解全部可选；纯 SQL 可直接运行）：
     --@loop mon_loop(DSS) parallel_work_id="" {     # 并行模式（PG 任务表）
         ...                                          # 交给 vools.sql.vsql.parallel
     }                                                # parallel_work_id 只能写最外层
+    --@render none | vars=A,B | auto                 # 段级渲染闸（对齐 Clip 2026-12-15）
 
 Python 3.6 兼容：不用 f-string / 海象 / dataclasses。
 """
 import argparse
+import json
 import os
 import re
 import sys
@@ -55,11 +57,15 @@ from .errors import (
 from .runtime import (
     CTX, Runtime, default_runtime, deps_of, split_statements, guard_readonly,
     strip_sql_noise, RunRejected, RunShapeError, AssertShapeError, AssertFailed,
+    render_sites, format_render_plan, check_render_declaration,
+    verify_rendered_sql, RenderGuardError,
+    protect_render_literals, restore_render_literals,
 )
 
 __all__ = [
     "VsqlError", "ParseError", "MissingVar", "CheckFailed", "Unsupported",
     "Segment", "LoopNode", "VarDef", "Job", "compile_file", "compile_text",
+    "run_vsql", "available_dialects", "main",
 ]
 
 
@@ -87,6 +93,7 @@ class Segment(object):
         self.text = text
         self.line = line
         self.name = None
+        self.render_decl = None   # None=auto | none | vars=a,b
         self.check = False
         self.check_mode = None    # 'meta' | 'assert'
         self.check_opts = {}
@@ -128,6 +135,8 @@ class LoopNode(object):
         self.var = var
         self.sep = sep
         self.line = line
+        # Clip 2026-12-21：闭合行号（1-based），供 IR/plan 对拍与工具定位。
+        self.end_line = -1
         # parallel_work_id（对齐 Clip 真源 vsql.py:112-119，三态语义）：
         #   None = 未声明（串行，行为完全不变）
         #   ""   = 启用并行，engine 标识由运行期决定（--engine-id / VSQ_ENGINE_ID）
@@ -259,6 +268,22 @@ def normalize_dialect(name):
     """SYNTAX §1 方言注册表名字归一：sparksql→spark、postgres|postgresql→pg。"""
     n = (name or "").strip().lower()
     return _DIALECT_ALIAS.get(n, n)
+
+
+def available_dialects():
+    """当前 Python 包可识别的方言集（vools 以 Runtime.configured_dialects
+    为主；静态注册表兜底，不读取 Clip 的私有生产配置）。"""
+    out = []
+    try:
+        for d in default_runtime().configured_dialects():
+            if d not in out:
+                out.append(d)
+    except Exception:
+        pass
+    for d in _DIALECTS:
+        if d not in out:
+            out.append(d)
+    return out
 
 
 def _parse_transform_spec(spec, ln, path):
@@ -421,7 +446,7 @@ def compile_text(text, path="<text>"):
     var_defs = []
 
     pending = {"check": None, "name": None, "save": None, "saves": None,
-               "includes": None, "block": None, "after": None,
+               "includes": None, "block": None, "after": None, "render": None,
                "transforms": None, "sinks": None, "dialect": None}
     dep_decls = []               # SYNTAX §4.13：顶层 --@dep（进闸门清单、不建边）
     buf = []
@@ -443,6 +468,7 @@ def compile_text(text, path="<text>"):
             seg.check_mode = ck.get("mode")
             seg.check_opts = ck
             seg.name = pending["name"]
+            seg.render_decl = pending["render"]
             saves = list(pending["saves"] or [])
             seg.saves = saves
             seg.save = saves[0] if saves else None   # 兼容视图（旧代码/旧 golden）
@@ -463,6 +489,7 @@ def compile_text(text, path="<text>"):
         pending["includes"] = None
         pending["block"] = None
         pending["after"] = None
+        pending["render"] = None
         pending["transforms"] = None
         pending["sinks"] = None
         pending["dialect"] = None
@@ -499,10 +526,12 @@ def compile_text(text, path="<text>"):
                     buf.append(tail)
                 if not has_sql(buf) and (
                         pending["check"] or pending["name"] or pending["saves"]
-                        or pending["includes"]):
+                        or pending["includes"] or pending["render"]):
                     err("修饰符没有作用到任何 SQL 段（块结尾前缺少 SQL）", ln)
                 flush()
-                stack.pop()
+                popped = stack.pop()
+                if len(popped) >= 3 and popped[1] == "loop":
+                    popped[2].end_line = ln
                 i += 1
                 continue
             if term == "--}" and not stack:
@@ -534,10 +563,12 @@ def compile_text(text, path="<text>"):
                 continue
             if not has_sql(buf) and (
                     pending["check"] or pending["name"] or pending["saves"]
-                    or pending["includes"]):
+                    or pending["includes"] or pending["render"]):
                 err("修饰符没有作用到任何 SQL 段（endloop 前缺少 SQL）", ln)
             flush()
-            stack.pop()
+            popped = stack.pop()
+            if len(popped) >= 3 and popped[1] == "loop":
+                popped[2].end_line = ln
             i += 1
             continue
 
@@ -747,6 +778,25 @@ def compile_text(text, path="<text>"):
             i += 1
             continue
 
+        # 对齐 Clip 2026-12-15：段级渲染闸声明 auto | none | vars=a,b。
+        if name == "render":
+            rd = rest.strip()
+            low = rd.lower()
+            if low == "auto":
+                rd = "auto"
+            elif low == "none":
+                rd = "none"
+            elif re.match(r"(?is)^vars\s*=\s*[A-Za-z_][\w]*(?:\s*,\s*[A-Za-z_]\w*)*$", rd):
+                rd = "vars=" + ",".join(
+                    x.strip() for x in rd.split("=", 1)[1].split(","))
+            else:
+                err("E_RENDER_SYNTAX --@render 只支持 auto | none | vars=a,b：%s" % rest, ln)
+            if pending["render"] is not None:
+                err("E_RENDER_SYNTAX 同一段重复 --@render", ln)
+            pending["render"] = rd
+            i += 1
+            continue
+
         # SYNTAX §4.6：`--@include <path>` 片段内联；不兼任段名，未知注解透传
         # 的既有分支不受影响（include 是已知注解，在此结构化）。
         if name == "include":
@@ -822,7 +872,7 @@ def compile_text(text, path="<text>"):
     if not has_sql(buf) and (
             pending["check"] or pending["name"] or pending["saves"]
             or pending["includes"] or pending["transforms"]
-            or pending["sinks"] or pending["dialect"]):
+            or pending["sinks"] or pending["dialect"] or pending["render"]):
         raise ParseError("%s:%d  文件结尾的修饰符没有作用到任何 SQL 段" % (path, n))
     flush()
     if stack:
@@ -1252,16 +1302,19 @@ class Job(object):
         walk(self.nodes, {})
         return out
 
-    def _do_render(self, rt, ctx, seg, vals):
+    def _do_render(self, rt, ctx, seg, vals, sites=None):
         c = ctx.child(vals)
         text = seg.text
+        restore_literals = []
+        if sites is not None:
+            text, restore_literals = protect_render_literals(text, sites)
         # SYNTAX §4.6：render 期读入 --@include 片段并前置到段正文；
-        # 变量替换与转义由下方统一 rt.render 一次完成（循环变量/文件变量同样可见）。
+        # 变量替换与转义由下方统一 rt.render 完成（循环变量/文件变量同样可见）。
         if getattr(seg, "includes", None):
             head = [rt.resolve_fragment(p, self.base_dir) for p in seg.includes]
             if head:
                 text = "\n".join(head) + "\n" + text
-        # 文件变量延迟注入：先把文件内容替换进正文，再统一渲染一次，
+        # 文件变量延迟注入：先把文件内容替换进正文，再统一渲染，
         # 这样文件里的 ${VAR} 也能拿到 @loop 的当前迭代值（方案A）。
         if self._lazy:
             for name in self._lazy:
@@ -1270,8 +1323,86 @@ class Job(object):
                 pat = re.compile(r"\$\{" + name + r"\}|\$" + name + r"\b")
                 if pat.search(text):
                     text = pat.sub(lambda m, _v=c[name]: _v, text)
-        # SYNTAX §3：未绑定引用原样透传，不再 KeyError -> MissingVar 硬报错。
-        return rt.render(text, c), c
+        # SYNTAX §3：vools 默认 lenient，未绑定引用原样透传；显式 strict_vars=True
+        # 时对齐 Clip 走 strict。vools 的 D4 花括号语义要求单轮渲染，避免把
+        # `{{aV}}` 在第二轮误当普通 `{{X}}` 反转义，故不照搬 Clip 的多轮循环。
+        strict = bool(getattr(rt, "strict_vars", False))
+        if strict:
+            out = rt.render(text, c, mode="strict")
+        else:
+            out = rt.render(text, c)
+        if restore_literals:
+            for key, val in restore_literals:
+                if out.count(key) != 1:
+                    raise RenderGuardError(
+                        "受保护字面量渲染后丢失：%s" % val)
+            out = restore_render_literals(out, restore_literals)
+        return out, c
+
+    # ---------- 静态诊断（Clip 2026-12-21 lint_findings 兼容） ----------
+
+    def lint_findings(self):
+        """返回变量/日期诊断子集（不执行 @run、不连库；与 Clip 同形）。
+
+        每项为 `(level, line, code, message)`；SQL 血缘/危险语句等更丰富规则
+        仍由 `vools.sql.vsql.lint.lint()` 提供。
+        """
+        findings = []
+        defined = set(v.name for v in self.var_defs)
+        loop_vars = set()
+
+        def walk(nodes):
+            for n in nodes:
+                if isinstance(n, LoopNode):
+                    loop_vars.add(n.var)
+                    walk(n.body)
+                elif isinstance(n, Segment):
+                    sites = render_sites(n.text) or {}
+                    for site in (sites.get("refs") or []):
+                        expr = (site.get("expr") or "").strip()
+                        if not expr or expr in defined or expr in loop_vars:
+                            continue
+                        problem = Runtime.date_expr_problem(expr)
+                        if problem:
+                            findings.append((
+                                "error", n.line, "E_DATE_EXPR",
+                                "%s %s" % (expr, problem)))
+                            continue
+                        if Runtime._is_date_expr(expr):
+                            base = Runtime.date_expr_base_name(expr)
+                            if base == "run_date" and "run_date" not in defined:
+                                findings.append((
+                                    "warning", n.line, "W_DATE_WITHOUT_BIND",
+                                    "run_date* expression without explicit "
+                                    "`run_date <- run_date ;` binding; "
+                                    "execution layer will reject"))
+                            continue
+                        if re.match(r"^[A-Za-z_]\w*$", expr):
+                            findings.append((
+                                "warning", n.line, "W_VAR_UNBOUND",
+                                "variable `%s` is not bound by --@var "
+                                "(passes through to executor)" % expr))
+        walk(self.nodes)
+        findings.sort(key=lambda x: (x[1], x[2], x[3]))
+        return findings
+
+    def _render_segment(self, rt, ctx, seg, vals, log, idx):
+        """渲染前校验 --@render 声明并输出清单，渲染后执行字面量/残留闸。"""
+        tag = seg.name or ("seg%d" % idx)
+        sites = render_sites(seg.text)
+        try:
+            check_render_declaration(getattr(seg, "render_decl", None), sites)
+        except RenderGuardError as e:
+            raise VsqlError("%s  %s" % (tag, e))
+        log(format_render_plan(sites, self.path, tag, seg.line))
+        try:
+            sql, c = self._do_render(rt, ctx, seg, vals, sites=sites)
+            verify_rendered_sql(
+                seg.text, sql, sites, strict=bool(getattr(rt, "strict_vars", False)),
+                file_path=self.path, seg=tag, seg_line=seg.line)
+        except RenderGuardError as e:
+            raise VsqlError("%s 渲染闸失败：%s" % (tag, e))
+        return sql, c
 
     # ---------- 输出 ----------
 
@@ -1280,7 +1411,7 @@ class Job(object):
         items = self.iterate(ctx)
         chunks = []
         for idx, (seg, vals) in enumerate(items, 1):
-            sql, _c = self._do_render(rt, ctx, seg, vals)
+            sql, _c = self._render_segment(rt, ctx, seg, vals, rt.log, idx)
             # 纯 SQL（单段、无名字/修饰符/循环）不加头，保持零侵入
             show = header and (len(items) > 1 or seg.name or seg.check or
                                seg.save or vals)
@@ -1315,14 +1446,23 @@ class Job(object):
         ctx = ctx or self.eval_vars(rt)
         lines = ["# vsql plan  src=%s" % self.path]
         for idx, (seg, vals) in enumerate(self.iterate(ctx), 1):
-            sql, _c = self._do_render(rt, ctx, seg, vals)
+            sql, _c = self._render_segment(rt, ctx, seg, vals, rt.log, idx)
+            tag = seg.name or ("seg%d" % idx)
             lines.append("[%d] name=%s line=%d loops=%s deps=%d%s%s" % (
-                idx, seg.name or "seg%d" % idx, seg.line,
+                idx, tag, seg.line,
                 ",".join(["%s=%s" % (k, v)
                           for k, v in seg.loop_display(vals).items()]) or "-",
                 len(deps_of(sql)),
                 ("  " + seg.check_mode) if seg.check_mode else "",
                 ("  save:" + seg.save[0]) if seg.save else ""))
+            lines.append("      " + format_render_plan(
+                render_sites(seg.text), self.path, tag, seg.line))
+            if getattr(seg, "dialect", None):
+                lines.append("      dialect %s" % seg.dialect)
+            for t in (getattr(seg, "transforms", None) or []):
+                lines.append("      transform %s" % t)
+            for s in (getattr(seg, "sinks", None) or []):
+                lines.append("      sink %s" % s)
             for t in deps_of(sql):
                 lines.append("      dep %s" % t)
         lines.append("vars: " + ", ".join(sorted(ctx.keys())))
@@ -1331,8 +1471,8 @@ class Job(object):
     def deps(self, rt, ctx=None):
         ctx = ctx or self.eval_vars(rt)
         seen, out = set(), []
-        for seg, vals in self.iterate(ctx):
-            sql, _c = self._do_render(rt, ctx, seg, vals)
+        for idx, (seg, vals) in enumerate(self.iterate(ctx), 1):
+            sql, _c = self._render_segment(rt, ctx, seg, vals, rt.log, idx)
             for t in deps_of(sql):
                 low = t.lower()
                 if low not in seen:
@@ -1471,7 +1611,7 @@ class Job(object):
         # SYNTAX §4.12：段声明的方言必须有已配置 runtime（fail-closed）。
         rt.require_dialect(getattr(seg, "dialect", None),
                            getattr(self, "dialects", None))
-        sql, c = self._do_render(rt, ctx, seg, vals)
+        sql, c = self._render_segment(rt, ctx, seg, vals, log, idx)
         opts = seg.check_opts or {}
 
         # ---- assert：这段 SQL 本身是断言，不执行业务 ----
@@ -1530,10 +1670,12 @@ class Job(object):
         log("[%s] ok (%d 条)" % (tag, len(stmts)))
         return ("ok", len(stmts))
 
-    def run(self, rt=None, check=False, dry_run=False, log=None, cache=None, sink=None):
+    def run(self, rt=None, check=False, dry_run=False, log=None, cache=None,
+            sink=None, ctx=None):
         rt = rt or default_runtime(log=log)
         log = log or rt.log
-        ctx = self.eval_vars(rt)
+        if ctx is None:
+            ctx = self.eval_vars(rt)
         cache = {} if cache is None else cache
         ok_n = assert_n = skip_n = 0
         for idx, (seg, vals) in enumerate(self.iterate(ctx), 1):
@@ -1555,25 +1697,117 @@ def compile_file(path):
         return compile_text(f.read(), path)
 
 
+def _default_run_date():
+    """缺省业务日期：本机昨天（T-1，%Y%m%d），跨月/跨年由 timedelta 处理。"""
+    import datetime
+    return (datetime.date.today()
+            - datetime.timedelta(days=1)).strftime("%Y%m%d")
+
+
+# run_vsql 的保留关键字；其余 **kwargs 一律视为模板变量。
+_RUN_VSQL_RESERVED = ("log", "check", "cache", "sink", "path", "strict")
+
+
+def run_vsql(content_or_file, run_date=None, dry_run=False, **kwargs):
+    """一站式编译 + 变量装配 + 渲染/执行 vsql（Clip 2026-12-21 对齐）。
+
+    `dry_run=True` 返回 header=False 的纯 SQL 字符串，不执行业务段；
+    `strict` 覆盖 Runtime.strict_vars（默认 True，与 Clip 一致；False 时
+    未绑定变量/日期原样保留）；其余 kwargs 同时注入 default_runtime 的
+    extra_ns 与段渲染 flow_ctx（如 scan_dss/out_dss/region）。
+    """
+    log = kwargs.pop("log", None)
+    check = kwargs.pop("check", False)
+    cache = kwargs.pop("cache", None)
+    sink = kwargs.pop("sink", None)
+    src_path = kwargs.pop("path", None)
+    strict = kwargs.pop("strict", None)
+    variables = kwargs
+
+    if run_date is None:
+        run_date = _default_run_date()
+
+    if os.path.isfile(content_or_file):
+        job = compile_file(content_or_file)
+    else:
+        job = compile_text(content_or_file, src_path or "<run_vsql>")
+
+    rt = default_runtime(run_date=run_date, log=log,
+                         extra_ns=dict(variables) if variables else None)
+    if strict is None:
+        # Clip 2026-12-21 run_vsql 默认执行层 strict；vools default_runtime()
+        # 本身仍保持 strict_vars=False 以兼容既有库 API。
+        rt.strict_vars = True
+    else:
+        rt.strict_vars = bool(strict)
+
+    ctx = job.eval_vars(rt)
+    seed = dict(variables)
+    seed["run_date"] = run_date
+    ctx = ctx.child(seed)
+
+    if dry_run:
+        return job.emit_sql(rt, ctx=ctx, header=False)
+    return job.run(rt=rt, ctx=ctx, check=check, dry_run=False,
+                   log=log, cache=cache, sink=sink)
+
+
 def _build_rt(args):
-    run_date = args.date
-    if not run_date:
-        import datetime
-        run_date = datetime.date.today().strftime("%Y%m%d")
-    return default_runtime(run_date=run_date, log=lambda m: sys.stderr.write(m + "\n"))
+    run_date = args.date or _default_run_date()
+    return default_runtime(run_date=run_date,
+                           log=lambda m: sys.stderr.write(m + "\n"))
+
+
+def _static_ctx(job):
+    """build 期可用的变量值：只取 str 字面量 @var（不执行 SQL）。"""
+    return dict([(v.name, v.value) for v in job.var_defs if v.kind == "str"])
+
+
+def _loop_literal_parts(vals, node, path_key="<loop>"):
+    """返回可静态展开的循环取值；无法静态解析返回 None。"""
+    raw = vals.get(node.var)
+    if raw is None:
+        return None
+    parts = [p.strip() for p in str(raw).split(node.sep)]
+    parts = [p for p in parts if p]
+    if len(parts) > 5000:
+        raise ParseError(
+            "%s  E_LOOP_LIMIT @loop %s 迭代数 %d > 5000 上限"
+            % (path_key, node.name, len(parts)))
+    return parts
 
 
 def main(argv=None):
     p = argparse.ArgumentParser(prog="vsql", description="SQL 注解薄层（P0）")
-    p.add_argument("cmd", choices=["emit-sql", "emit-plan", "deps", "run"])
-    p.add_argument("file")
-    p.add_argument("--date", default="", help="run_date，如 20261113（默认今天）")
+    p.add_argument("cmd", choices=["emit-sql", "emit-plan", "deps", "run",
+                                   "ir", "dag", "dialects", "lint"])
+    p.add_argument("file", nargs="*",
+                   help="单文件命令取第一个；dag 可传多个文件（工程构建）；dialects 无需文件")
+    p.add_argument("--date", default="", help="run_date，如 20261113（默认昨天 T-1）")
     p.add_argument("--check", action="store_true", help="对所有段开启元数据检查")
     p.add_argument("--dry-run", action="store_true", help="只渲染/检查，不执行")
+    p.add_argument("--only", default="",
+                   help="dag 子命令：逗号分隔的文件/节点子集（前驱上溯）")
     args = p.parse_args(argv)
 
     try:
-        job = compile_file(args.file)
+        if args.cmd == "dialects":
+            for d in available_dialects():
+                src = "env/runtime" if d in ("spark", "pg", "sqlite") else "dialects: 配置"
+                sys.stdout.write("%-10s %s\n" % (d, src))
+            return 0
+        if not args.file:
+            p.error("命令 %s 需要 <file>" % args.cmd)
+        job = compile_file(args.file[0])
+        if args.cmd == "lint":
+            findings = job.lint_findings()
+            errors = 0
+            for level, line, code, msg in findings:
+                if level == "error":
+                    errors += 1
+                sys.stdout.write("%s:%d %s %s\n"
+                                 % ("E" if level == "error" else "W", line, code, msg))
+            return 1 if errors else 0
         rt = _build_rt(args)
         if args.cmd == "emit-sql":
             sys.stdout.write(job.emit_sql(rt))
@@ -1582,6 +1816,86 @@ def main(argv=None):
         elif args.cmd == "deps":
             for t in job.deps(rt):
                 sys.stdout.write(t + "\n")
+        elif args.cmd == "ir":
+            ir = {"vars": [], "nodes": []}
+            for v in job.var_defs:
+                ir["vars"].append({
+                    "name": v.name, "kind": v.kind, "value": v.value,
+                    "line": v.line, "pg": v.pg, "expr": v.expr,
+                    "dialect": getattr(v, "dialect", ""),
+                    "mapping": v.mapping,
+                })
+
+            def _nd(n):
+                if isinstance(n, LoopNode):
+                    literal_parts = _loop_literal_parts(
+                        _static_ctx(job), n, job.path)
+                    mode = "static" if literal_parts and len(literal_parts) <= 100 \
+                        else "dynamic"
+                    return {
+                        "kind": "loop", "line": n.line,
+                        "end_line": getattr(n, "end_line", -1),
+                        "name": n.name, "var": n.var, "sep": n.sep,
+                        "mode": mode,
+                        "parallel_work_id": n.parallel_work_id,
+                        "after": getattr(n, "after", []),
+                        "body": [_nd(x) for x in n.body],
+                    }
+                return {
+                    "kind": "block" if getattr(n, "is_block", False) else "sql",
+                    "line": n.line, "name": n.name,
+                    "check": n.check_mode,
+                    "check_opts": n.check_opts,
+                    "save": list(n.save) if n.save else None,
+                    "sinks": getattr(n, "sinks", []),
+                    "transforms": getattr(n, "transforms", []),
+                    "dialect": getattr(n, "dialect", None),
+                    "after": getattr(n, "afters", []),
+                    "dep_explicit": getattr(n, "deps_explicit", []),
+                    "loops": n.loops, "text": n.text,
+                }
+            ir["nodes"] = [_nd(n) for n in job.nodes]
+            sys.stdout.write(json.dumps(ir, ensure_ascii=False, indent=1,
+                                        sort_keys=True) + "\n")
+        elif args.cmd == "dag":
+            files = list(args.file)
+            if len(files) == 1 and os.path.isdir(files[0]):
+                found = []
+                for _dp, _dn, fns in os.walk(files[0]):
+                    _dn[:] = [d for d in _dn if d not in ("__pycache__",)
+                              and not d.startswith("_bak")]
+                    for fn in sorted(fns):
+                        if fn.endswith((".vsql", ".sql")):
+                            found.append(os.path.join(_dp, fn))
+                files = sorted(found)
+            if not files:
+                p.error("dag 未找到 .vsql/.sql 文件")
+            base = files[0] if len(files) > 1 else os.path.dirname(
+                os.path.abspath(files[0]))
+            root_dir = os.path.dirname(os.path.abspath(base)) \
+                if len(files) > 1 else base
+            jobs = []
+            for fp in files:
+                key = os.path.relpath(os.path.abspath(fp), root_dir)
+                jobs.append((key.replace("\\", "/"), compile_file(fp)))
+            from .project import build_dag as _project_dag
+            from .project import dag_to_dict, lift_dag
+            graph = _project_dag(jobs)
+            only = [x.strip() for x in args.only.split(",") if x.strip()]
+            if only:
+                graph_nodes = set(n.key for n in graph.nodes)
+                expanded = []
+                for x in only:
+                    if x in graph_nodes:
+                        expanded.append(x)
+                    for n in graph.nodes:
+                        if n.file == x and n.key not in expanded:
+                            expanded.append(n.key)
+                graph = lift_dag(graph, expanded)
+            out = dag_to_dict(graph)
+            out["loops"] = list(out.get("loop_groups") or [])
+            sys.stdout.write(json.dumps(out, ensure_ascii=False, indent=1,
+                                        sort_keys=True) + "\n")
         else:
             r = job.run(rt=rt, check=args.check, dry_run=args.dry_run)
             sys.stdout.write("done: %s\n" % r)

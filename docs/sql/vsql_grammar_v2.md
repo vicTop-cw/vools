@@ -17,6 +17,7 @@
 | `--@save` | `--@save dir:'目录'` / `--@save 'x.sql'` | 渲染后 SQL 落盘 |
 | `--@after` | `--@after file` / `file#N` / `file#[1,3]` / `file#段名` | 工程级依赖（**只认 `--@after`**，血缘不建边）；可堆叠去重 |
 | `--@transform` / `--@sink` / `--@dialect` | 段修饰 | 只结构化与校验；不导入函数、不连库、不写文件 |
+| `--@render` | `--@render auto` / `none` / `vars=a,b` | 段级渲染闸（对齐 Clip 2026-12-15）：`none` 禁止段内存在引用；`vars` 必须与实际引用一致；`auto` 为默认 |
 | `--@run` 家族 | `--@run` / `--@run_sqlite|pg|mysql|oracle|spark`（`<-` / `<~`） | 走配置方言；缺省 sqlite |
 | `--@check` / `--@depgate` / `--@resgate` | 见 [vsql_check_modes.md](vsql_check_modes.md) | 检查站（depgate / resgate / assert / tb / **legacy**） |
 
@@ -32,6 +33,7 @@
 
 - 形态：`${X}` / `$X` / `{X}`。
 - 转义：`$${X}` → 字面 `${X}`；`$$` → 字面 `$`；`{{X}}` → 字面 `{X}`（**成对**才转义，未配对 `{{`/孤立 `}}` 保持字面量）；`{{…$…}}`（含 `$`）→ 花括号**保字面** `{{…}}`、其内 `${X}` 照常替换（对齐 mbt 按 `$` 切块：`{{a${dt}}}`→`{{a2026-11-28}}`；内部**不带花括号**的 `$X` 保字面）。
+- 渲染闸：段可声明 `--@render none|vars=a,b|auto`；渲染前对照 `render_sites` 引用清单，渲染后校验数字量词、转义字面量和引号型 Map/JSON 不丢失；严格模式禁止残留模板引用。`emit_plan` 每段输出 `[render] file=… seg=… line=… vars=… literals=…`，供执行前定位。
 
 ## 四、静态 lint（`vools.sql.vsql.lint`）
 

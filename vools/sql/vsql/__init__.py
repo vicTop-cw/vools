@@ -14,16 +14,19 @@
 """
 from .errors import (
     VsqlError, ParseError, MissingVar, CheckFailed, Unsupported,
+    DateUnbound, DateExprError,
 )
 from .runtime import (
-    Runtime, default_runtime, CTX,
+    Runtime, default_runtime, get_months, CTX,
     strip_sql_noise, deps_of, writes_of, split_statements, split_cte_select,
     guard_readonly,
     RunRejected, RunShapeError, AssertShapeError, AssertFailed,
+    RenderGuardError, render_sites, format_render_plan,
+    check_render_declaration, verify_rendered_sql,
 )
 from .parser import (
     VarDef, Segment, LoopNode, Job,
-    compile_text, compile_file, main,
+    compile_text, compile_file, run_vsql, available_dialects, main,
 )
 from .emitter import (
     VsqlSqlEmitter, SparkEmitter, PostgresEmitter, OracleEmitter, SqliteEmitter,
@@ -55,16 +58,19 @@ from .parallel import (
 __all__ = [
     # 异常族
     "VsqlError", "ParseError", "MissingVar", "CheckFailed", "Unsupported",
+    "DateUnbound", "DateExprError",
     "RunRejected", "RunShapeError", "AssertShapeError", "AssertFailed",
     # IR 模型
     "VarDef", "Segment", "LoopNode", "Job",
     # 对外入口
-    "compile_text", "compile_file", "main",
+    "compile_text", "compile_file", "run_vsql", "available_dialects", "main",
     # 运行时
-    "Runtime", "default_runtime", "CTX",
+    "Runtime", "default_runtime", "get_months", "CTX",
     "strip_sql_noise", "deps_of", "writes_of", "split_statements",
     "split_cte_select",
     "guard_readonly",
+    "RenderGuardError", "render_sites", "format_render_plan",
+    "check_render_declaration", "verify_rendered_sql",
     # 发射器（IR -> 方言 SQL；与 Dialect 抽象并存）
     "VsqlSqlEmitter", "SparkEmitter", "PostgresEmitter",
     "OracleEmitter", "SqliteEmitter",

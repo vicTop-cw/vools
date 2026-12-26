@@ -192,10 +192,16 @@ class TestS8Sink(object):
         assert len(job.nodes[0].sinks) == 4
         assert job.nodes[0].sinks[1] == "pg:t1 mode=overwrite"
 
+    def test_extended_sink_forms_passthrough(self):
+        job = _job("--@sink xlsx:t batch=1 sheet=Sheet0\n"
+                   "--@sink pg:t note=hello\n"
+                   "select 1;\n")
+        assert job.nodes[0].sinks == [
+            "xlsx:t batch=1 sheet=Sheet0", "pg:t note=hello"]
+
     def test_invalid_sinks(self):
-        for bad in ("--@sink\n", "--@sink nope:t\n", "--@sink pg:t mode=upsert\n",
-                    "--@sink parquet:/tmp/x mode=append\n",
-                    "--@sink hive:dwh.t algo=gzip\n"):
+        for bad in ("--@sink\n", "--@sink nope\n", "--@sink pg:t mode=upsert\n",
+                    "--@sink pg:t mode=\n"):
             with pytest.raises(ParseError):
                 _job(bad + "select 1;\n")
 

@@ -59,10 +59,11 @@ _UNPARSEABLE = {
     "105b_plan_loops_paren.vsql": "mbt loop 无 {（--@endloop 收尾）",
     # 其它（错误金样 / @var 形态）
     "417_preflight_scan_error.vsql": "@var 形态（错误金样）",
+    "424_preflight_no_segment.vsql": "仅 depgate、无 SQL 段（悬垂修饰符，Clip 亦拒绝）",
 }
 
-_PARSE_RATE_FLOOR = 72            # ratchet：实测 72/81（T0.2.1 后）；跌破即红
-_ALLOWLIST_SIZE = 9               # ratchet：原 16 → 9（D7/D8 共 7 例已解析）
+_PARSE_RATE_FLOOR = 82            # ratchet：实测 82/92（mbt golden 增长后）；跌破即红
+_ALLOWLIST_SIZE = 10              # ratchet：+1（424_preflight_no_segment：悬垂修饰符）
 
 
 def _vsql_files():

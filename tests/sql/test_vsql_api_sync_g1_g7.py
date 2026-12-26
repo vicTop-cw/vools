@@ -229,10 +229,15 @@ class TestG5SeqBackfill(object):
             run_backfill(tpl, "20260101", "20260104", loop_var="d", log=_noop)
 
     def test_seq_failure_raises_runtime_error(self, tmp_path, monkeypatch):
-        tpl = self._tpl(tmp_path, "select '${nope}';")
+        tpl = self._tpl(tmp_path, "select '${d}' as day;")
         monkeypatch.setattr(parallel_mod, "_psycopg2", None)
         monkeypatch.delenv("TOTAL_WORKERS", raising=False)
         monkeypatch.delenv("WORKER_INDEX", raising=False)
+
+        def _boom(self, sql, row_expect=None):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(Runtime, "run_statement", _boom)
         with pytest.raises(RuntimeError, match="4 个分组失败"):
             run_backfill(tpl, "20260101", "20260104", loop_var="d", log=_noop)
 

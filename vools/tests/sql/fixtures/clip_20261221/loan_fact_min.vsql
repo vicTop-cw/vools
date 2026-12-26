@@ -1,0 +1,32 @@
+-- 最小脱敏 fixture：由 Clip 2026-12-21 贷款账户日事实表模板结构抽象而来。
+-- 仅保留变量接管、depgate、DDL 与 WITH + INSERT 分区形态，不含生产 SQL。
+
+--@var {
+    run_date <- run_date ;
+    dim_ds <- run_date ;
+    TARGET_TBL <- 'demo_work.fact_account_loan_ds' ;
+--}
+
+--@sql ddl
+create table if not exists ${TARGET_TBL} (
+    acct_no string comment 'account id',
+    ds string comment 'partition date'
+)
+partitioned by (ds string comment 'date partition')
+stored as orc;
+
+--@depgate result=off
+--@sql probe
+select 1 as probe_ok
+from demo_ods.account_snapshot
+where ds='${dim_ds}' and 1 = 0;
+
+--@sql insert_loan
+WITH src AS (
+    select acct_no
+    from demo_ods.account_snapshot
+    where ds='${dim_ds}'
+)
+INSERT OVERWRITE TABLE ${TARGET_TBL}
+PARTITION (ds='${run_date}')
+SELECT acct_no FROM src;

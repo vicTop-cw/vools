@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
-"""SYNTAX §6 静态检查码：本批补齐 5 个 error 码的正反例成对单测。
+"""SYNTAX §6 静态检查码：本批补齐 error 码的正反例成对单测。
 
 真源：vsql-mbt/SYNTAX/vsql_syntax.md §6（24 码表）。
 parser 硬错保持 error 级、fail-closed 不改；lint 另给结构化 finding。
+2026-12-16 R201：未知 sink 端点降为 W_SINK_UNKNOWN_ENDPOINT（warning）。
 Python 3.6 兼容：不用 f-string / 海象。
 """
 import pytest
@@ -19,7 +20,6 @@ def _raw(text):
 @pytest.mark.parametrize("code,text", [
     ("E_LOOP_DANGLING", "--@loop ghost(X) {\nselect 1;\n"),
     ("E_RUN_DIALECT", "--@run_sqlserver X <- 'q'\nselect 1;\n"),
-    ("E_SINK_UNKNOWN", "--@sink bogus:t\nselect 1;\n"),
     ("E_TRANSFORM_PARAM", "--@transform col=a bad=1\nselect 1;\n"),
     ("E_DANGLING_MODIFIER", "--@save '/tmp/x.sql'\n"),
 ])
@@ -32,7 +32,6 @@ def test_missing_error_codes_hit(code, text):
 @pytest.mark.parametrize("code,text", [
     ("E_LOOP_DANGLING", "--@loop L(D) {\nselect 1;\n--}\n"),
     ("E_RUN_DIALECT", "--@var {\n--@run_pg X <- 'q'\n--}\nselect 1;\n"),
-    ("E_SINK_UNKNOWN", "--@sink pg:t mode=append\nselect 1;\n"),
     ("E_TRANSFORM_PARAM", "--@transform py:m.f\nselect 1;\n"),
     ("E_DANGLING_MODIFIER", "--@sql s\nselect 1;\n"),
 ])
@@ -44,13 +43,18 @@ def test_missing_error_codes_no_false_positive(code, text):
 
 def test_findings_carry_line_and_message():
     report = lint(_raw("--@sink bogus:t\nselect 1;\n"))
-    f = [x for x in report.findings if x.code == "E_SINK_UNKNOWN"][0]
-    assert f.level == "error"
+    f = [x for x in report.findings if x.code == "W_SINK_UNKNOWN_ENDPOINT"][0]
+    assert f.level == "warning"
     assert f.line == 1
     assert "bogus" in f.message
 
 
-# ------------------------- SYNTAX §6 六个 warning 码：正反例成对
+def test_unknown_sink_endpoint_is_warning_not_error():
+    """R201：未知端点结构化透传，lint 仅 warning，不阻断。"""
+    report = lint(_raw("--@sink bogus:t\nselect 1;\n"))
+    assert "W_SINK_UNKNOWN_ENDPOINT" in report.codes()
+    assert "E_SINK_UNKNOWN" not in report.findings
+    assert report.ok is True
 
 @pytest.mark.parametrize("code,text", [
     ("W_DIALECT_UNSUPPORTED", "--@dialect sqlserver\nselect 1;\n"),
@@ -111,5 +115,5 @@ def test_project_lint_severity_is_live():
 
 def test_parser_hard_errors_stay_fail_closed():
     with pytest.raises(Exception) as ei:
-        compile_text("--@sink bogus:t\nselect 1;\n", "a.vsql")
-    assert "E_SINK_UNKNOWN" in str(ei.value)
+        compile_text("--@sink pg:t mode=upsert\nselect 1;\n", "a.vsql")
+    assert "E_SINK_MODE" in str(ei.value)
