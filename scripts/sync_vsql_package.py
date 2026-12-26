@@ -40,14 +40,14 @@ def source_path(source_rel):
 
 
 def sha256_file(path):
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        while True:
-            chunk = f.read(65536)
-            if not chunk:
-                break
-            h.update(chunk)
-    return h.hexdigest()
+    # 所有镜像文件都是 UTF-8 文本；按 LF 规范化后再哈希，避免 Windows CRLF
+    # 工作树生成 manifest、Linux/GitHub Actions LF 检出时误报漂移。
+    data = read_normalized(path).encode("utf-8")
+    return hashlib.sha256(data).hexdigest()
+
+
+def normalized_size(path):
+    return len(read_normalized(path).encode("utf-8"))
 
 
 def read_normalized(path):
@@ -68,7 +68,7 @@ def build_manifest():
             "mirror": "packages/vsql/vsql/" + name,
             "source_sha256": sha256_file(sp),
             "mirror_sha256": sha256_file(mp),
-            "bytes": os.path.getsize(sp),
+            "bytes": normalized_size(sp),
         })
     emitter = os.path.join(MIRROR, "emitter.py")
     etext = read_normalized(emitter)

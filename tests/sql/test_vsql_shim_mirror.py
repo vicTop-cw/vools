@@ -42,3 +42,19 @@ def test_vsql_shim_emitter_core_matches_core_source():
     assert _read(core) == _read(os.path.join(_MIRROR, "_emitter_core.py")), (
         "packages/vsql/vsql/_emitter_core.py 与 vools/sql/core/emitter.py 漂移；"
         "运行 scripts/sync_vsql_package.py --write 后重建 vsql wheel")
+
+
+def test_vsql_manifest_hashes_use_lf_canonical_text():
+    """manifest 的 sha256/bytes 必须基于 LF 规范化文本，避免 CRLF/LF 平台漂移。"""
+    import hashlib
+    import json
+    manifest_path = os.path.join(_ROOT, "packages", "vsql", "MIRROR_MANIFEST.json")
+    with open(manifest_path, "r", encoding="utf-8") as f:
+        manifest = json.load(f)
+    assert len(manifest["mirrored"]) == 11
+    for entry in manifest["mirrored"]:
+        for side in ("source", "mirror"):
+            path = os.path.join(_ROOT, *entry[side].split("/"))
+            canonical = _read(path).encode("utf-8")
+            assert entry[side + "_sha256"] == hashlib.sha256(canonical).hexdigest(), entry[side]
+        assert entry["bytes"] == len(_read(os.path.join(_ROOT, *entry["source"].split("/"))).encode("utf-8"))

@@ -242,3 +242,9 @@ PY
   - 干净 wheel 安装后 `vools` / `vsql` / `vsql_runtime` / `run_vsql` /
     `emit_sql(header=False)` 冒烟通过（`CLEAN_WHEEL_SMOKE_OK`）。
 - 提交与远端同步后由 GitHub Actions `vsql-contract` 再次验证。
+- GitHub Actions 首轮（提交 `9efdd996`）`vsql-contract` 在 Linux 失败：Windows
+  CRLF 工作树生成的 manifest 与 LF 检出 hash/bytes 不一致。已改为对 LF 规范化
+  UTF-8 文本计算 sha256/bytes，并新增 `test_vsql_manifest_hashes_use_lf_canonical_text`；
+  11 个 manifest 条目对 git HEAD blob 校验 0 差异。补测后：CI 同命令 58 tests、
+  `tests/sql` 248 tests（1 Oracle 环境跳过）、真实 Python 3.6.8 同 4 文件 58 tests，
+  均 0 failures / 0 errors。

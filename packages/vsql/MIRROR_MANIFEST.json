@@ -45,12 +45,12 @@
       "source_sha256": "813f21791ba54f99bb575f21f54ad8313f6afb66626a3d7a2b89721f95066fa0"
     },
     {
-      "bytes": 85508,
+      "bytes": 83599,
       "mirror": "packages/vsql/vsql/parser.py",
-      "mirror_sha256": "adabfe3df61acc41cb0b4ee4466cc1feb116d7a7bb911aa7c7882007f5cddb1f",
+      "mirror_sha256": "c1675565c387373ca96295b1fd3abb57e8265d79d6a9a366d19cea6073400c0a",
       "name": "parser.py",
       "source": "vools/sql/vsql/parser.py",
-      "source_sha256": "adabfe3df61acc41cb0b4ee4466cc1feb116d7a7bb911aa7c7882007f5cddb1f"
+      "source_sha256": "c1675565c387373ca96295b1fd3abb57e8265d79d6a9a366d19cea6073400c0a"
     },
     {
       "bytes": 14875,
@@ -69,12 +69,12 @@
       "source_sha256": "045f5731eac12a2d8c38b529bd5287a58b3c82da3a82f25b3733151516a7ed56"
     },
     {
-      "bytes": 35785,
+      "bytes": 34879,
       "mirror": "packages/vsql/vsql/project.py",
-      "mirror_sha256": "7634bb15e8f8ce90538fb3556d83e4e495f3258602bf2bf76cec9323565be41c",
+      "mirror_sha256": "e0bd8bc75a4fd74c7837872bd76d91fc3fd6a7870691cc98979c50d057ce93ea",
       "name": "project.py",
       "source": "vools/sql/vsql/project.py",
-      "source_sha256": "7634bb15e8f8ce90538fb3556d83e4e495f3258602bf2bf76cec9323565be41c"
+      "source_sha256": "e0bd8bc75a4fd74c7837872bd76d91fc3fd6a7870691cc98979c50d057ce93ea"
     },
     {
       "bytes": 76592,
