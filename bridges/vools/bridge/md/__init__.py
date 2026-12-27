@@ -82,6 +82,7 @@ def __getattr__(name: str):
     """PEP 562：首次访问 webview2 导出时惰性导入对应子模块。"""
     if name in _WEBVIEW2_EXPORTS:
         import importlib
+
         mod = importlib.import_module(f"{__name__}.webview2")
         return getattr(mod, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

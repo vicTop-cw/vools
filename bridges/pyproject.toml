@@ -26,7 +26,8 @@ target-version = ["py38"]
 [tool.mypy]
 python_version = "3.10"
 ignore_missing_imports = true
-follow_imports = "skip"
+follow_imports = "silent"
+explicit_package_bases = true
 exclude = ["webview2\\.py$"]
 
 [tool.setuptools.packages.find]

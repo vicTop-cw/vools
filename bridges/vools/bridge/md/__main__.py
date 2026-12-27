@@ -10,7 +10,6 @@ vools.bridge.md CLI 入口
     python -m vools.bridge.md rich script.md [--out FILE] [--no-open]
 """
 
-
 __all__ = [
     "main",
 ]
@@ -18,7 +17,7 @@ __all__ = [
 import argparse
 import os
 import sys
-from typing import Optional
+from typing import Any, Dict, Optional
 
 
 def main():
@@ -56,13 +55,23 @@ def main():
     # rich: 富内容展示预览（计划 §4.2，P1）
     rich_parser = subparsers.add_parser("rich", help="渲染富内容展示块（html/svg/rich）为预览 HTML")
     rich_parser.add_argument("md_path", help=".md 文件路径")
-    rich_parser.add_argument("--output", "--out", dest="out", help="预览 HTML 输出路径（默认 build_dir/artifacts/rich/rich-preview.html）")
-    rich_parser.add_argument("--open", dest="open_", action="store_true", default=True, help="渲染后自动打开浏览器（默认）")
+    rich_parser.add_argument(
+        "--output", "--out", dest="out", help="预览 HTML 输出路径（默认 build_dir/artifacts/rich/rich-preview.html）"
+    )
+    rich_parser.add_argument(
+        "--open", dest="open_", action="store_true", default=True, help="渲染后自动打开浏览器（默认）"
+    )
     rich_parser.add_argument("--no-open", dest="open_", action="store_false", help="渲染后不自动打开浏览器")
-    rich_parser.add_argument("--serve", nargs="?", const="8765", metavar="PORT", help="启动本地 HTTP 预览服务（默认端口 8765）")
-    rich_parser.add_argument("--hot-reload", dest="hot_reload", choices=("l1", "l2"), default="l1", help="热更新档位（默认 l1 全文替换）")
+    rich_parser.add_argument(
+        "--serve", nargs="?", const="8765", metavar="PORT", help="启动本地 HTTP 预览服务（默认端口 8765）"
+    )
+    rich_parser.add_argument(
+        "--hot-reload", dest="hot_reload", choices=("l1", "l2"), default="l1", help="热更新档位（默认 l1 全文替换）"
+    )
     rich_parser.add_argument("--viewer", action="store_true", help="使用内置 WebView2 查看器打开富内容预览（P6）")
-    rich_parser.add_argument("--watch", action="store_true", help="监听 md 变化自动热更新（隐含 --serve，默认端口 8765）")
+    rich_parser.add_argument(
+        "--watch", action="store_true", help="监听 md 变化自动热更新（隐含 --serve，默认端口 8765）"
+    )
 
     args = parser.parse_args()
 
@@ -230,7 +239,9 @@ def _cmd_rich(args):
         f.write(result.html)
 
     print(f"[rich] 预览: {out_path}")
-    print(f"[rich] 富内容: 内联 SVG {len(doc.inline_svgs)} / 内嵌 HTML {len(doc.inline_htmls)} / 文件链接 {len(doc.file_links)} / 产物 {len(doc.artifacts)}")
+    print(
+        f"[rich] 富内容: 内联 SVG {len(doc.inline_svgs)} / 内嵌 HTML {len(doc.inline_htmls)} / 文件链接 {len(doc.file_links)} / 产物 {len(doc.artifacts)}"
+    )
 
     if args.viewer:
         # P6 内置 WebView2 查看器（open_preview + hot_reload 挂钩）
@@ -314,7 +325,7 @@ def _serve_rich(
     build_dir_abs = os.path.abspath(build_dir)
 
     # ── P6 热更新状态：版本号 + 当前补丁（watcher 写，handler 读）──
-    state = {
+    state: Dict[str, Any] = {
         "version": 0,
         "patch": "",
         "lock": threading.Lock(),
@@ -441,4 +452,3 @@ def _extract_body(doc: str) -> str:
 
 if __name__ == "__main__":
     main()
-

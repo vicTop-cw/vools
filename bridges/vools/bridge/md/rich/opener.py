@@ -90,6 +90,7 @@ class RichOpener:
 
     def __post_init__(self) -> None:
         self._opener = self.opener if self.opener is not None else default_opener
+        self.resolver: Optional[RichPathResolver] = None
         if self.root:
             self.resolver = RichPathResolver(
                 os.path.abspath(self.root),
@@ -99,8 +100,6 @@ class RichOpener:
                 check_realpath=True,
                 allowed_extensions=DEFAULT_ALLOWED_EXTENSIONS,
             )
-        else:
-            self.resolver = None
 
     # ── 公共入口 ────────────────────────────────────────────
 

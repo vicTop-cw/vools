@@ -216,6 +216,7 @@ def build_library_manifest(
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
     try:
         from .manifest import minimal_yaml_dump
+
         text = minimal_yaml_dump(manifest)
     except ImportError:
         text = json.dumps(manifest, indent=2, ensure_ascii=False)
@@ -635,35 +636,45 @@ SIGMA_LANGUAGE_TAGS = ("sigma", "sigma-spec", "sigma-md")
 # 默认 role 由 language 推导，可用 #!role 覆盖；kind 由 role 或 language 决定。
 
 #: kind 枚举
-KIND_EXEC = "exec"            # 写临时文件 + 子进程直接跑
-KIND_BRIDGE = "bridge"        # 通过 bridge 编译器执行
-KIND_STATIC = "static"        # 只写产物文件（可选语法校验）
-KIND_PROTOCOL = "protocol"    # 通过协议调用外部服务
-KIND_DATABASE = "database"    # 执行数据库查询
-KIND_RENDER = "render"        # 富内容展示（sanitize + 卡片）
-KIND_GUI = "gui"              # 桌面窗口渲染
-KIND_SIGMA = "sigma"          # ΣLang 规约块
-KIND_META = "meta"            # actus 动作配置元数据（不进 build_dir）
+KIND_EXEC = "exec"  # 写临时文件 + 子进程直接跑
+KIND_BRIDGE = "bridge"  # 通过 bridge 编译器执行
+KIND_STATIC = "static"  # 只写产物文件（可选语法校验）
+KIND_PROTOCOL = "protocol"  # 通过协议调用外部服务
+KIND_DATABASE = "database"  # 执行数据库查询
+KIND_RENDER = "render"  # 富内容展示（sanitize + 卡片）
+KIND_GUI = "gui"  # 桌面窗口渲染
+KIND_SIGMA = "sigma"  # ΣLang 规约块
+KIND_META = "meta"  # actus 动作配置元数据（不进 build_dir）
 
 #: role 枚举
-ROLE_DEPS = "deps"              # 目标语言依赖声明（toml）
-ROLE_RUNTIME = "runtime"        # 目标语言运行配置（yaml）
-ROLE_LEGACY = "legacy"          # 老旧配置（ini）
+ROLE_DEPS = "deps"  # 目标语言依赖声明（toml）
+ROLE_RUNTIME = "runtime"  # 目标语言运行配置（yaml）
+ROLE_LEGACY = "legacy"  # 老旧配置（ini）
 ROLE_GEN_CONFIG = "gen-config"  # 动态生成配置（lua 脚本，stdout 落盘）
 ROLE_ACTION_CONFIG = "action-config"  # actus 动作配置（#!configs）
-ROLE_DATA = "data"              # 纯数据展示（csv/xml/text）
-ROLE_DIAGRAM = "diagram"        # 图表（mermaid/plantuml/dot）
-ROLE_MATH = "math"              # 数学公式（latex/math）
-ROLE_BUILD = "build"            # 构建/基础设施（makefile/dockerfile/nginx）
-ROLE_TEMPLATE = "template"      # 模板语言（jinja/mako/handlebars/ejs/pug）
-ROLE_GENERIC = "generic"        # 默认（无特殊角色）
+ROLE_DATA = "data"  # 纯数据展示（csv/xml/text）
+ROLE_DIAGRAM = "diagram"  # 图表（mermaid/plantuml/dot）
+ROLE_MATH = "math"  # 数学公式（latex/math）
+ROLE_BUILD = "build"  # 构建/基础设施（makefile/dockerfile/nginx）
+ROLE_TEMPLATE = "template"  # 模板语言（jinja/mako/handlebars/ejs/pug）
+ROLE_GENERIC = "generic"  # 默认（无特殊角色）
 
 #: 合法 role 值集合
-VALID_ROLES = frozenset({
-    ROLE_DEPS, ROLE_RUNTIME, ROLE_LEGACY, ROLE_GEN_CONFIG,
-    ROLE_ACTION_CONFIG, ROLE_DATA, ROLE_DIAGRAM, ROLE_MATH,
-    ROLE_BUILD, ROLE_TEMPLATE, ROLE_GENERIC,
-})
+VALID_ROLES = frozenset(
+    {
+        ROLE_DEPS,
+        ROLE_RUNTIME,
+        ROLE_LEGACY,
+        ROLE_GEN_CONFIG,
+        ROLE_ACTION_CONFIG,
+        ROLE_DATA,
+        ROLE_DIAGRAM,
+        ROLE_MATH,
+        ROLE_BUILD,
+        ROLE_TEMPLATE,
+        ROLE_GENERIC,
+    }
+)
 
 
 def resolve_block_role(block: "CodeBlock") -> str:
@@ -750,11 +761,11 @@ def _execute_by_kind(
 #: language → 默认 role 映射（vools docs/md/config-blocks.md 语义）
 DEFAULT_ROLE_MAP: Dict[str, str] = {
     # 配置格式（docs/md/config-blocks.md L10-L12）
-    "toml": ROLE_DEPS,           # 目标语言依赖声明
-    "yaml": ROLE_RUNTIME,        # 目标语言运行配置
+    "toml": ROLE_DEPS,  # 目标语言依赖声明
+    "yaml": ROLE_RUNTIME,  # 目标语言运行配置
     "yml": ROLE_RUNTIME,
-    "ini": ROLE_LEGACY,          # 老旧配置
-    "lua": ROLE_GEN_CONFIG,      # 动态生成配置（脚本执行）
+    "ini": ROLE_LEGACY,  # 老旧配置
+    "lua": ROLE_GEN_CONFIG,  # 动态生成配置（脚本执行）
     # 图表（P1）
     "mermaid": ROLE_DIAGRAM,
     "mmd": ROLE_DIAGRAM,
@@ -801,62 +812,117 @@ ROLE_KIND_MAP: Dict[str, str] = {
     ROLE_MATH: KIND_STATIC,
     ROLE_BUILD: KIND_STATIC,
     ROLE_TEMPLATE: KIND_STATIC,
-    ROLE_GEN_CONFIG: KIND_EXEC,       # 生成配置要执行脚本
-    ROLE_ACTION_CONFIG: KIND_META,    # actus 元数据解析
-    ROLE_GENERIC: "",                 # 由 language 决定
+    ROLE_GEN_CONFIG: KIND_EXEC,  # 生成配置要执行脚本
+    ROLE_ACTION_CONFIG: KIND_META,  # actus 元数据解析
+    ROLE_GENERIC: "",  # 由 language 决定
 }
 
 #: language → kind 映射（bridge 全量登记，未知语言走 bridge）
 LANGUAGE_KIND_MAP: Dict[str, str] = {
     # exec：写临时文件 + 子进程
-    "python": KIND_EXEC, "py": KIND_EXEC, "python3": KIND_EXEC,
-    "shell": KIND_EXEC, "bash": KIND_EXEC, "sh": KIND_EXEC,
-    "bat": KIND_EXEC, "batch": KIND_EXEC, "cmd": KIND_EXEC,
-    "powershell": KIND_EXEC, "pwsh": KIND_EXEC,
-    "node": KIND_EXEC, "nodejs": KIND_EXEC,
-    "js": KIND_EXEC, "javascript": KIND_EXEC,
+    "python": KIND_EXEC,
+    "py": KIND_EXEC,
+    "python3": KIND_EXEC,
+    "shell": KIND_EXEC,
+    "bash": KIND_EXEC,
+    "sh": KIND_EXEC,
+    "bat": KIND_EXEC,
+    "batch": KIND_EXEC,
+    "cmd": KIND_EXEC,
+    "powershell": KIND_EXEC,
+    "pwsh": KIND_EXEC,
+    "node": KIND_EXEC,
+    "nodejs": KIND_EXEC,
+    "js": KIND_EXEC,
+    "javascript": KIND_EXEC,
     # static：只写文件
     "css": KIND_STATIC,
-    "json": KIND_STATIC, "toml": KIND_STATIC, "yaml": KIND_STATIC, "yml": KIND_STATIC,
+    "json": KIND_STATIC,
+    "toml": KIND_STATIC,
+    "yaml": KIND_STATIC,
+    "yml": KIND_STATIC,
     "ini": KIND_STATIC,
     # protocol：协议调用
     "mcp": KIND_PROTOCOL,
     "http": KIND_PROTOCOL,
     # database
-    "sql": KIND_DATABASE, "sqlite": KIND_DATABASE,
-    "mysql": KIND_DATABASE, "postgresql": KIND_DATABASE, "pgsql": KIND_DATABASE,
+    "sql": KIND_DATABASE,
+    "sqlite": KIND_DATABASE,
+    "mysql": KIND_DATABASE,
+    "postgresql": KIND_DATABASE,
+    "pgsql": KIND_DATABASE,
     # render：富内容展示
-    "html": KIND_RENDER, "svg": KIND_RENDER, "rich": KIND_RENDER,
+    "html": KIND_RENDER,
+    "svg": KIND_RENDER,
+    "rich": KIND_RENDER,
     # gui：桌面窗口
-    "webview2": KIND_GUI, "webview": KIND_GUI, "htmlview": KIND_GUI,
+    "webview2": KIND_GUI,
+    "webview": KIND_GUI,
+    "htmlview": KIND_GUI,
     # sigma
-    "sigma": KIND_SIGMA, "sigma-spec": KIND_SIGMA, "sigma-md": KIND_SIGMA,
+    "sigma": KIND_SIGMA,
+    "sigma-spec": KIND_SIGMA,
+    "sigma-md": KIND_SIGMA,
     # meta（#!configs 裸指令触发，language 本身不作为 kind 触发条件）
     # bridge 全量登记
-    "c": KIND_BRIDGE, "cpp": KIND_BRIDGE, "c++": KIND_BRIDGE,
-    "csharp": KIND_BRIDGE, "c#": KIND_BRIDGE,
-    "cangjie": KIND_BRIDGE, "cypy": KIND_BRIDGE,
-    "dart": KIND_BRIDGE, "elixir": KIND_BRIDGE, "erlang": KIND_BRIDGE,
-    "freebasic": KIND_BRIDGE, "go": KIND_BRIDGE, "golang": KIND_BRIDGE,
-    "haskell": KIND_BRIDGE, "java": KIND_BRIDGE, "julia": KIND_BRIDGE,
-    "kotlin": KIND_BRIDGE, "lua": KIND_BRIDGE, "lz": KIND_BRIDGE,
-    "mojo": KIND_BRIDGE, "moonbit": KIND_BRIDGE, "nim": KIND_BRIDGE,
-    "pentad": KIND_BRIDGE, "perl": KIND_BRIDGE, "php": KIND_BRIDGE,
-    "r": KIND_BRIDGE, "rb": KIND_BRIDGE, "rs": KIND_BRIDGE,
-    "ruby": KIND_BRIDGE, "rust": KIND_BRIDGE, "scala": KIND_BRIDGE,
-    "swift": KIND_BRIDGE, "tnr": KIND_BRIDGE,
-    "typescript": KIND_BRIDGE, "ts": KIND_BRIDGE,
-    "vbnet": KIND_BRIDGE, "vbscript": KIND_BRIDGE,
-    "zi": KIND_BRIDGE, "zig": KIND_BRIDGE,
+    "c": KIND_BRIDGE,
+    "cpp": KIND_BRIDGE,
+    "c++": KIND_BRIDGE,
+    "csharp": KIND_BRIDGE,
+    "c#": KIND_BRIDGE,
+    "cangjie": KIND_BRIDGE,
+    "cypy": KIND_BRIDGE,
+    "dart": KIND_BRIDGE,
+    "elixir": KIND_BRIDGE,
+    "erlang": KIND_BRIDGE,
+    "freebasic": KIND_BRIDGE,
+    "go": KIND_BRIDGE,
+    "golang": KIND_BRIDGE,
+    "haskell": KIND_BRIDGE,
+    "java": KIND_BRIDGE,
+    "julia": KIND_BRIDGE,
+    "kotlin": KIND_BRIDGE,
+    "lua": KIND_BRIDGE,
+    "lz": KIND_BRIDGE,
+    "mojo": KIND_BRIDGE,
+    "moonbit": KIND_BRIDGE,
+    "nim": KIND_BRIDGE,
+    "pentad": KIND_BRIDGE,
+    "perl": KIND_BRIDGE,
+    "php": KIND_BRIDGE,
+    "r": KIND_BRIDGE,
+    "rb": KIND_BRIDGE,
+    "rs": KIND_BRIDGE,
+    "ruby": KIND_BRIDGE,
+    "rust": KIND_BRIDGE,
+    "scala": KIND_BRIDGE,
+    "swift": KIND_BRIDGE,
+    "tnr": KIND_BRIDGE,
+    "typescript": KIND_BRIDGE,
+    "ts": KIND_BRIDGE,
+    "vbnet": KIND_BRIDGE,
+    "vbscript": KIND_BRIDGE,
+    "zi": KIND_BRIDGE,
+    "zig": KIND_BRIDGE,
 }
 
 #: exec 类 dispatch
 _EXEC_LANGUAGES = (
-    "python", "py", "python3",
-    "shell", "bash", "sh",
-    "bat", "batch", "cmd",
-    "powershell", "pwsh",
-    "node", "nodejs", "js", "javascript",
+    "python",
+    "py",
+    "python3",
+    "shell",
+    "bash",
+    "sh",
+    "bat",
+    "batch",
+    "cmd",
+    "powershell",
+    "pwsh",
+    "node",
+    "nodejs",
+    "js",
+    "javascript",
 )
 
 
@@ -878,20 +944,22 @@ def _dispatch_exec(
     if role == ROLE_GEN_CONFIG and lang not in _EXEC_LANGUAGES:
         # lua 生成配置：优先走 bridge，失败降级 lupa 回退
         stdout, stderr, rc = _execute_via_bridge(
-            block, context, config, timeout, args,
-            func_name=f"__md_block_{block.index}"
+            block, context, config, timeout, args, func_name=f"__md_block_{block.index}"
         )
         if rc == 0 and stdout:
             return _finalize_gen_config(block, context, config, stdout), stderr, 0
         # lua 不可用时尝试 lupa 回退（无第三方运行时依赖，可选依赖）
         if lang in ("lua", "lua5.1", "lua5.3", "lua54", "lua51", "luajit"):
+            lupa_fn: Any = None
             try:
-                from vools.bridge.lua.compiler import execute_code_lupa
+                from vools.bridge.lua.compiler import execute_code_lupa as _execute_code_lupa
+
+                lupa_fn = _execute_code_lupa
             except Exception:
-                execute_code_lupa = None
-            if execute_code_lupa is not None:
+                pass
+            if lupa_fn is not None:
                 try:
-                    lupa_out = execute_code_lupa(block.content)
+                    lupa_out = lupa_fn(block.content)
                 except Exception as lupa_exc:
                     return stdout, f"{stderr}\n[lupa fallback] {lupa_exc}", rc
                 if lupa_out:
@@ -981,6 +1049,7 @@ def _execute_action_config_block(
     解析 JSON 内容，返回解析摘要（不写 build_dir）。由 actus 侧消费。
     """
     import json as _json
+
     try:
         data = _json.loads(block.content)
     except Exception as exc:
@@ -1001,6 +1070,7 @@ def _finalize_gen_config(
 ) -> str:
     """gen-config role：把脚本 stdout 落盘为配置文件。"""
     import tempfile as _tempfile
+
     role = resolve_block_role(block)
     ext_map = {
         ROLE_GEN_CONFIG: ".conf",
@@ -1016,9 +1086,7 @@ def _finalize_gen_config(
     elif lang in ("ini",):
         ext = ".ini"
 
-    build_dir = context.get("build_dir") or (
-        config.get("build_dir") if isinstance(config, dict) else None
-    )
+    build_dir = context.get("build_dir") or (config.get("build_dir") if isinstance(config, dict) else None)
     if not build_dir:
         build_dir = _tempfile.mkdtemp(prefix="vools-md-")
 
@@ -1036,38 +1104,84 @@ def _finalize_gen_config(
     rel = os.path.join("artifacts", "config", "gen", out_name).replace("\\", "/")
     return f"[configs] gen block {block.index} -> {rel}"
 
-_IS_WINDOWS = platform.system() == 'Windows'
+
+_IS_WINDOWS = platform.system() == "Windows"
 
 #: `_execute_block` 里直接处理、不走 bridge 的语言标记。
 BUILTIN_BLOCK_LANGUAGES: Tuple[str, ...] = (
-    "python", "shell", "bash", "sh",
-    "bat", "batch", "cmd", "powershell", "pwsh",
-    "webview2", "webview", "htmlview",
+    "python",
+    "shell",
+    "bash",
+    "sh",
+    "bat",
+    "batch",
+    "cmd",
+    "powershell",
+    "pwsh",
+    "webview2",
+    "webview",
+    "htmlview",
     # Node.js 别名（直接调 node CLI）
-    "node", "nodejs", "js", "javascript",
+    "node",
+    "nodejs",
+    "js",
+    "javascript",
     # 富内容展示块：html/svg/rich（计划 §4.2，P1；默认 L1 静态，L4 源码展示降级）
-    "html", "svg", "rich",
+    "html",
+    "svg",
+    "rich",
     # CSS 静态块：输出 .css 文件
     "css",
     # MCP 调用块：stdio 协议调用外部 MCP 服务器
     "mcp",
     # 配置格式静态块（docs/md/config-blocks.md 语义）
-    "json", "toml", "yaml", "yml", "ini",
+    "json",
+    "toml",
+    "yaml",
+    "yml",
+    "ini",
     # 图表块（P1）
-    "mermaid", "mmd", "plantuml", "puml", "dot", "graphviz",
+    "mermaid",
+    "mmd",
+    "plantuml",
+    "puml",
+    "dot",
+    "graphviz",
     # 数学块（P1）
-    "latex", "math", "tex",
+    "latex",
+    "math",
+    "tex",
     # 构建块（P1）
-    "makefile", "make", "dockerfile", "docker-compose", "compose", "nginx",
-    "terraform", "tf", "ansible",
+    "makefile",
+    "make",
+    "dockerfile",
+    "docker-compose",
+    "compose",
+    "nginx",
+    "terraform",
+    "tf",
+    "ansible",
     # 模板语言（P1）
-    "jinja", "jinja2", "mako", "handlebars", "ejs", "pug",
+    "jinja",
+    "jinja2",
+    "mako",
+    "handlebars",
+    "ejs",
+    "pug",
     # 纯数据块（P2）
-    "csv", "tsv", "xml", "text", "plain",
+    "csv",
+    "tsv",
+    "xml",
+    "text",
+    "plain",
     # 协议块
     "http",
     # 数据库块
-    "sql", "sqlite", "mysql", "postgresql", "pgsql",
+    "sql",
+    "sqlite",
+    "mysql",
+    "postgresql",
+    "pgsql",
 ) + SIGMA_LANGUAGE_TAGS
 
 
@@ -1077,15 +1191,15 @@ BUILTIN_BLOCK_LANGUAGES: Tuple[str, ...] = (
 
 #: static role → (产物子目录, 默认扩展名)
 _STATIC_ROLE_TABLE: Dict[str, Tuple[str, str]] = {
-    ROLE_DEPS:          ("config/deps",      ".toml"),
-    ROLE_RUNTIME:       ("config/runtime",   ".yaml"),
-    ROLE_LEGACY:        ("config/legacy",    ".ini"),
-    ROLE_DATA:          ("data",      ".dat"),
-    ROLE_DIAGRAM:       ("diagram",   ".mmd"),
-    ROLE_MATH:          ("math",      ".tex"),
-    ROLE_BUILD:         ("build",     ".conf"),
-    ROLE_TEMPLATE:      ("templates", ".tmpl"),
-    ROLE_GENERIC:       ("static",    ""),
+    ROLE_DEPS: ("config/deps", ".toml"),
+    ROLE_RUNTIME: ("config/runtime", ".yaml"),
+    ROLE_LEGACY: ("config/legacy", ".ini"),
+    ROLE_DATA: ("data", ".dat"),
+    ROLE_DIAGRAM: ("diagram", ".mmd"),
+    ROLE_MATH: ("math", ".tex"),
+    ROLE_BUILD: ("build", ".conf"),
+    ROLE_TEMPLATE: ("templates", ".tmpl"),
+    ROLE_GENERIC: ("static", ""),
 }
 
 #: language → 默认扩展名（用于推断产物文件名）
@@ -1093,22 +1207,35 @@ _LANG_EXT_MAP: Dict[str, str] = {
     "css": ".css",
     "json": ".json",
     "toml": ".toml",
-    "yaml": ".yaml", "yml": ".yaml",
+    "yaml": ".yaml",
+    "yml": ".yaml",
     "ini": ".ini",
-    "csv": ".csv", "tsv": ".tsv",
-    "xml": ".xml", "text": ".txt", "plain": ".txt",
-    "mermaid": ".mmd", "mmd": ".mmd",
-    "plantuml": ".puml", "puml": ".puml",
-    "dot": ".dot", "graphviz": ".dot",
-    "latex": ".tex", "math": ".tex", "tex": ".tex",
-    "makefile": "Makefile", "make": "Makefile",
+    "csv": ".csv",
+    "tsv": ".tsv",
+    "xml": ".xml",
+    "text": ".txt",
+    "plain": ".txt",
+    "mermaid": ".mmd",
+    "mmd": ".mmd",
+    "plantuml": ".puml",
+    "puml": ".puml",
+    "dot": ".dot",
+    "graphviz": ".dot",
+    "latex": ".tex",
+    "math": ".tex",
+    "tex": ".tex",
+    "makefile": "Makefile",
+    "make": "Makefile",
     "dockerfile": ".Dockerfile",
-    "docker-compose": ".yml", "compose": ".yml",
+    "docker-compose": ".yml",
+    "compose": ".yml",
     "nginx": ".conf",
-    "terraform": ".tf", "tf": ".tf",
+    "terraform": ".tf",
+    "tf": ".tf",
     "ansible": ".yml",
     # 模板语言扩展名
-    "jinja": ".j2", "jinja2": ".j2",
+    "jinja": ".j2",
+    "jinja2": ".j2",
     "mako": ".mako",
     "handlebars": ".hbs",
     "ejs": ".ejs",
@@ -1141,9 +1268,7 @@ def _static_out_path(block: CodeBlock, context: Dict, config: Dict) -> Tuple[str
     if ext and not ext.startswith(".") and ext.lower() not in ("makefile",):
         ext = "." + ext
 
-    build_dir = context.get("build_dir") or (
-        config.get("build_dir") if isinstance(config, dict) else None
-    )
+    build_dir = context.get("build_dir") or (config.get("build_dir") if isinstance(config, dict) else None)
     if not build_dir:
         build_dir = _tempfile.mkdtemp(prefix="vools-md-")
 
@@ -1203,6 +1328,7 @@ def _validate_static_syntax(lang: str, content: str) -> Optional[str]:
 
     if lang in ("json",):
         import json as _json
+
         try:
             _json.loads(text)
         except Exception as exc:
@@ -1224,9 +1350,11 @@ def _validate_static_syntax(lang: str, content: str) -> Optional[str]:
         try:
             if hasattr(__import__("tomllib", fromlist=["loads"]), "loads"):
                 import tomllib as _tomllib
+
                 _tomllib.loads(text)
             else:
                 import toml as _toml
+
                 _toml.loads(text)
         except ImportError:
             return None  # tomllib/toml 均不可用，降级
@@ -1237,6 +1365,7 @@ def _validate_static_syntax(lang: str, content: str) -> Optional[str]:
     if lang in ("ini",):
         try:
             import configparser as _cp
+
             parser = _cp.ConfigParser()
             parser.read_string(text)
         except Exception as exc:
@@ -1245,6 +1374,7 @@ def _validate_static_syntax(lang: str, content: str) -> Optional[str]:
 
     if lang in ("csv",):
         import csv as _csv
+
         try:
             list(_csv.reader(text.splitlines()))
         except Exception as exc:
@@ -1253,6 +1383,7 @@ def _validate_static_syntax(lang: str, content: str) -> Optional[str]:
 
     if lang in ("tsv",):
         import csv as _csv
+
         try:
             list(_csv.reader(text.splitlines(), delimiter="\t"))
         except Exception as exc:
@@ -1262,6 +1393,7 @@ def _validate_static_syntax(lang: str, content: str) -> Optional[str]:
     if lang in ("xml",):
         try:
             import xml.etree.ElementTree as _ET
+
             _ET.fromstring(text)
         except Exception as exc:
             return f"无效 XML: {exc}"
@@ -1280,6 +1412,7 @@ def _validate_json_schema(lang: str, content: str, schema_path: str) -> Optional
     try:
         with open(schema_path, "r", encoding="utf-8") as f:
             import json as _json
+
             schema = _json.load(f)
     except Exception as exc:
         return f"Schema 读取失败: {exc}"
@@ -1287,9 +1420,11 @@ def _validate_json_schema(lang: str, content: str, schema_path: str) -> Optional
     try:
         if "yaml" in (lang,):
             import yaml as _yaml
+
             instance = _yaml.safe_load(content)
         else:
             import json as _json
+
             instance = _json.loads(content)
         _js.validate(instance=instance, schema=schema)
     except Exception as exc:
@@ -1349,8 +1484,7 @@ def _execute_static_block(
                 timeout=int(directives.get("timeout") or 30),
             )
             return (
-                f"[makefile] block {block.index} -> {rel}\n"
-                f"$ make {target} (rc={proc.returncode})\n{proc.stdout}",
+                f"[makefile] block {block.index} -> {rel}\n" f"$ make {target} (rc={proc.returncode})\n{proc.stdout}",
                 proc.stderr,
                 proc.returncode,
             )
@@ -1455,6 +1589,7 @@ def _shutil_which(cmd: str) -> Optional[str]:
     """shutil.which 的安全包装（避免每次调用 import shutil）。"""
     try:
         import shutil as _shutil
+
         return _shutil.which(cmd)
     except Exception:  # noqa: BLE001
         return None
@@ -1575,6 +1710,7 @@ def _execute_database_block(
     # ── sqlite：stdlib ──
     if driver == "sqlite":
         import sqlite3 as _sqlite3
+
         db_path = params["path"]
         if db_path and db_path != ":memory:":
             parent = os.path.dirname(os.path.abspath(db_path))
@@ -1640,26 +1776,30 @@ def _execute_database_block(
     # ── mysql：CLI 子进程 ──
     if driver == "mysql":
         import tempfile as _tempfile
+
         cli = _shutil_which("mysql")
         if not cli:
-            return "", (
-                "[mysql] mysql CLI 未安装。请安装 mysql-client 或 "
-                "改用 #!target=sqlite:// 走 stdlib sqlite3。"
-            ), 1
+            return (
+                "",
+                ("[mysql] mysql CLI 未安装。请安装 mysql-client 或 " "改用 #!target=sqlite:// 走 stdlib sqlite3。"),
+                1,
+            )
         # 写临时 .sql 文件
-        with _tempfile.NamedTemporaryFile(
-            mode="w", suffix=".sql", delete=False, encoding="utf-8"
-        ) as f:
+        with _tempfile.NamedTemporaryFile(mode="w", suffix=".sql", delete=False, encoding="utf-8") as f:
             f.write(block.content)
             tmp_path = f.name
         try:
             cmd = [
                 cli,
-                "-u", params["user"],
-                "-h", params["host"],
-                "-P", params["port"],
+                "-u",
+                params["user"],
+                "-h",
+                params["host"],
+                "-P",
+                params["port"],
                 params["dbname"],
-                "-e", "source " + tmp_path,
+                "-e",
+                "source " + tmp_path,
             ]
             # M2 修复：不用 -p<password> argv（进程表可读），改 MYSQL_PWD 环境变量
             _env = dict(os.environ)
@@ -1686,25 +1826,33 @@ def _execute_database_block(
     # ── postgresql：CLI 子进程 ──
     if driver in ("postgresql", "pgsql", "postgres"):
         import tempfile as _tempfile
+
         cli = _shutil_which("psql")
         if not cli:
-            return "", (
-                "[postgresql] psql CLI 未安装。请安装 postgresql-client 或 "
-                "改用 #!target=sqlite:// 走 stdlib sqlite3。"
-            ), 1
-        with _tempfile.NamedTemporaryFile(
-            mode="w", suffix=".sql", delete=False, encoding="utf-8"
-        ) as f:
+            return (
+                "",
+                (
+                    "[postgresql] psql CLI 未安装。请安装 postgresql-client 或 "
+                    "改用 #!target=sqlite:// 走 stdlib sqlite3。"
+                ),
+                1,
+            )
+        with _tempfile.NamedTemporaryFile(mode="w", suffix=".sql", delete=False, encoding="utf-8") as f:
             f.write(block.content)
             tmp_path = f.name
         try:
             cmd = [
                 cli,
-                "-U", params["user"],
-                "-h", params["host"],
-                "-p", params["port"],
-                "-d", params["dbname"],
-                "-f", tmp_path,
+                "-U",
+                params["user"],
+                "-h",
+                params["host"],
+                "-p",
+                params["port"],
+                "-d",
+                params["dbname"],
+                "-f",
+                tmp_path,
             ]
             env = dict(os.environ)
             if params.get("password"):
@@ -1759,24 +1907,26 @@ def known_languages(refresh: bool = False) -> Tuple[str, ...]:
     pkg_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # .../vools/bridge
     try:
         for entry in os.listdir(pkg_dir):
-            if entry.startswith(('_', '.')) or '.' in entry:
+            if entry.startswith(("_", ".")) or "." in entry:
                 continue
             sub = os.path.join(pkg_dir, entry)
             # 语言桥接包的判据：目录下有 compiler.py（core/、md/、auto_discovery/
             # 这些基础设施包没有，不能当语言混进来）
-            if os.path.isdir(sub) and os.path.isfile(os.path.join(sub, 'compiler.py')):
+            if os.path.isdir(sub) and os.path.isfile(os.path.join(sub, "compiler.py")):
                 names.add(entry.lower())
     except OSError:
         pass
 
     try:
         from vools.actus.runtimes import _get_registry
+
         names.update(str(k).lower() for k in _get_registry()._runtimes)
     except Exception:  # noqa: BLE001 —— actus 引擎不在路径上时（bridge 单独使用）跳过
         pass
 
     try:
         from ..manager import list_languages as _list_languages
+
         names.update(str(x).lower() for x in _list_languages())
     except Exception:  # noqa: BLE001 —— 桥接层不可用时回退到已得集合
         pass
@@ -1809,10 +1959,14 @@ def _execute_sigma(block: CodeBlock) -> Tuple[str, str, int]:
     try:
         from vools.actus.sigma import run_sigma_block
     except ImportError as exc:
-        return "", (
-            "sigma 不可用：vools.actus.sigma 未安装或导入失败 "
-            f"（{exc}）。请安装 vools-actus，或 pip install sigma-lang 兜底。"
-        ), 1
+        return (
+            "",
+            (
+                "sigma 不可用：vools.actus.sigma 未安装或导入失败 "
+                f"（{exc}）。请安装 vools-actus，或 pip install sigma-lang 兜底。"
+            ),
+            1,
+        )
     try:
         return run_sigma_block(block.content)
     except Exception as exc:  # noqa: BLE001 —— 收敛为块失败，但把异常原样报出
@@ -1912,6 +2066,7 @@ def _execute_python(
     当 timeout > 0 时用线程级软超时（返回 rc=124，但工作线程可能仍在跑，
     无法真正中断；适用于错误/死循环检测，不适用于严格资源隔离）。
     """
+
     def _run() -> Tuple[str, str, int]:
         try:
             import io
@@ -1960,6 +2115,7 @@ def _execute_python(
 
     if timeout and timeout > 0:
         import concurrent.futures as _cf
+
         _pool = _cf.ThreadPoolExecutor(max_workers=1)
         _fut = _pool.submit(_run)
         try:
@@ -2032,29 +2188,33 @@ def _execute_windows_cmd(
     env.update(context.get("env", {}))
     stdin_data = context.get("stdin")
 
-    script = '@echo off\r\nchcp 65001 >nul\r\n' + content
+    script = "@echo off\r\nchcp 65001 >nul\r\n" + content
     if args:
-        script += '\r\n' + args
+        script += "\r\n" + args
 
     tmp_path = None
     try:
         with tempfile.NamedTemporaryFile(
-            'w', suffix='.bat', delete=False,
-            encoding='utf-8', newline='\r\n', dir=tempfile.gettempdir(),
+            "w",
+            suffix=".bat",
+            delete=False,
+            encoding="utf-8",
+            newline="\r\n",
+            dir=tempfile.gettempdir(),
         ) as f:
             f.write(script)
             tmp_path = f.name
 
         proc = subprocess.run(
-            ['cmd.exe', '/d', '/s', '/c', tmp_path],
+            ["cmd.exe", "/d", "/s", "/c", tmp_path],
             cwd=workdir,
             capture_output=True,
             timeout=timeout,
             env=env,
-            input=stdin_data.encode('utf-8') if stdin_data else None,
+            input=stdin_data.encode("utf-8") if stdin_data else None,
         )
-        stdout = proc.stdout.decode('utf-8', errors='replace')
-        stderr = proc.stderr.decode('utf-8', errors='replace')
+        stdout = proc.stdout.decode("utf-8", errors="replace")
+        stderr = proc.stderr.decode("utf-8", errors="replace")
         return stdout, stderr, proc.returncode
     except FileNotFoundError:
         return "", "cmd.exe 不可用", 1
@@ -2079,7 +2239,7 @@ def _execute_powershell(
     源码写入临时 .ps1（UTF-8 with BOM，PS 5.1 对无 BOM UTF-8 会按 ANSI 解析），
     用 -File 方式执行，避免 -Command 长串转义地狱。
     """
-    exe = 'powershell.exe' if _IS_WINDOWS else 'pwsh'
+    exe = "powershell.exe" if _IS_WINDOWS else "pwsh"
 
     env = dict(os.environ)
     env.update(context.get("env", {}))
@@ -2087,27 +2247,31 @@ def _execute_powershell(
 
     full = content
     if args:
-        full += '\n' + args
+        full += "\n" + args
 
     tmp_path = None
     try:
         with tempfile.NamedTemporaryFile(
-            'w', suffix='.ps1', delete=False,
-            encoding='utf-8-sig', newline='\n', dir=tempfile.gettempdir(),
+            "w",
+            suffix=".ps1",
+            delete=False,
+            encoding="utf-8-sig",
+            newline="\n",
+            dir=tempfile.gettempdir(),
         ) as f:
             f.write(full)
             tmp_path = f.name
 
         proc = subprocess.run(
-            [exe, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', tmp_path],
+            [exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", tmp_path],
             cwd=workdir,
             capture_output=True,
             timeout=timeout,
             env=env,
-            input=stdin_data.encode('utf-8') if stdin_data else None,
+            input=stdin_data.encode("utf-8") if stdin_data else None,
         )
-        stdout = proc.stdout.decode('utf-8', errors='replace')
-        stderr = proc.stderr.decode('utf-8', errors='replace')
+        stdout = proc.stdout.decode("utf-8", errors="replace")
+        stderr = proc.stderr.decode("utf-8", errors="replace")
         return stdout, stderr, proc.returncode
     except FileNotFoundError:
         return "", f"{exe} 未安装或不在 PATH 中", 1
@@ -2147,10 +2311,11 @@ def _execute_via_bridge(
             return "", f"{lang} bridge 未注册（vools.bridge.registry）", 1
 
         if not helper.is_available():
-            return "", (
-                f"{lang} 编译器未安装或不可用。请安装 {lang} 编译器后重试，"
-                f"或参考 docs/03 §6.5 注册语言标记。"
-            ), 1
+            return (
+                "",
+                (f"{lang} 编译器未安装或不可用。请安装 {lang} 编译器后重试，" f"或参考 docs/03 §6.5 注册语言标记。"),
+                1,
+            )
 
         fname = func_name or f"__md_block_{block.index}"
 
@@ -2158,6 +2323,7 @@ def _execute_via_bridge(
         kwargs: Dict = {"func_name": fname}
         try:
             import inspect as _insp
+
             sig_params = set(_insp.signature(helper.execute_code).parameters)
         except (TypeError, ValueError):
             sig_params = set()
@@ -2173,15 +2339,20 @@ def _execute_via_bridge(
 
         if _needs_wrapper:
             import concurrent.futures as _cf
+
             _pool = _cf.ThreadPoolExecutor(max_workers=1)
             _fut = _pool.submit(helper.execute_code, block.content, **kwargs)
             try:
                 result = _fut.result(timeout=_effective_timeout)
             except _cf.TimeoutError:
-                return "", (
-                    f"{block.language} 执行超时 ({_effective_timeout}s) "
-                    f"（bridge helper 不支持 timeout 参数，线程级软超时触发）"
-                ), 124
+                return (
+                    "",
+                    (
+                        f"{block.language} 执行超时 ({_effective_timeout}s) "
+                        f"（bridge helper 不支持 timeout 参数，线程级软超时触发）"
+                    ),
+                    124,
+                )
             finally:
                 _pool.shutdown(wait=False)
         else:
@@ -2196,8 +2367,17 @@ def _execute_via_bridge(
         _result_str = str(result)
 
         # M3 修复：bridge helper 不返回 rc，用启发式检测明显错误（fail-closed）
-        _err_markers = ("error", "failed", "compilation failed", "编译错误",
-                        "执行失败", "traceback", "exception", "cannot", "undefined")
+        _err_markers = (
+            "error",
+            "failed",
+            "compilation failed",
+            "编译错误",
+            "执行失败",
+            "traceback",
+            "exception",
+            "cannot",
+            "undefined",
+        )
         _lower = _result_str.lower()
         if any(m in _lower for m in _err_markers):
             # 结果看起来像错误，返回 rc=1（stderr 携带原输出）
@@ -2320,7 +2500,7 @@ def _execute_rich_block(
     # 组装完整文档：L1 基线 CSP（决策 3，不可信动作不可越权提升）
     csp_meta = build_csp_meta(level=level, allow_remote_images=allow_remote)
     full_doc = (
-        "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n"
+        '<!DOCTYPE html>\n<html>\n<head>\n<meta charset="utf-8">\n'
         + csp_meta
         + "\n</head>\n<body>\n"
         + card_html
@@ -2364,9 +2544,7 @@ def _execute_node_block(
     env.update(config.get("env", {}) if isinstance(config, dict) else {})
 
     # 写临时 .js 文件
-    with tempfile.NamedTemporaryFile(
-        mode="w", suffix=".js", delete=False, encoding="utf-8"
-    ) as f:
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".js", delete=False, encoding="utf-8") as f:
         f.write(block.content)
         tmp_path = f.name
 
@@ -2415,9 +2593,7 @@ def _execute_css_block(
 
     与 html/svg 块同为静态资源：不执行任何脚本，仅输出文件。
     """
-    build_dir = context.get("build_dir") or (
-        config.get("build_dir") if isinstance(config, dict) else None
-    )
+    build_dir = context.get("build_dir") or (config.get("build_dir") if isinstance(config, dict) else None)
     if not build_dir:
         build_dir = tempfile.mkdtemp(prefix="vools-md-")
 

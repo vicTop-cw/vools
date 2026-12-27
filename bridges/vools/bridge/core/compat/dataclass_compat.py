@@ -13,8 +13,18 @@ dataclass 兼容层 — 统一处理 Python 不同版本的 dataclass 导入
 
 __all__ = ['dataclass', 'field', 'asdict', 'is_dataclass', 'MISSING', 'FrozenInstanceError']
 
-from typing import Any, Dict, Callable, TypeVar, Optional
+from typing import Any, Dict, Callable, TypeVar, Optional, TYPE_CHECKING
 import sys
+
+if TYPE_CHECKING:
+    from typing_extensions import dataclass_transform
+else:
+
+    def dataclass_transform(**kwargs):
+        def _decorator(fn):
+            return fn
+
+        return _decorator
 
 _T = TypeVar('_T')
 
@@ -33,6 +43,7 @@ if _HAS_DATACLASSES:
     from dataclasses import MISSING as _std_MISSING
     from dataclasses import FrozenInstanceError as _std_FrozenInstanceError
 
+    @dataclass_transform()
     def dataclass(cls: Optional[_T] = None, **kwargs) -> _T:
         """dataclass 装饰器（标准库模式）"""
         if cls is not None:
@@ -118,6 +129,7 @@ else:
 
     MISSING = _MISSING_TYPE()
 
+    @dataclass_transform()
     def dataclass(cls: Optional[_T] = None, **kwargs) -> _T:
         """
         dataclass 兼容装饰器（底层使用 attrs）

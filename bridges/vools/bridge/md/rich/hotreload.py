@@ -11,9 +11,9 @@ vools.bridge.md.rich.hotreload — 热更新 L1/L2（计划 P3）
 
 import hashlib
 import json
-from typing import Dict, Optional, Tuple
+from typing import Dict, Optional
 
-from ...core.compat.dataclass_compat import dataclass, field
+from ...core.compat.dataclass_compat import dataclass
 
 #: 受控区域标记（计划 P3：L2 只更新带该属性的元素）
 RICH_L2_ATTR = "data-rich-l2"

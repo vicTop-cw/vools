@@ -18,7 +18,6 @@ vools.bridge.md.rich.protocol — 宿主消息协议
 matches_request 返回 False；非法消息抛 MDRichProtocolError。
 """
 
-
 __all__ = [
     "build_open_file",
     "build_open_result",
@@ -161,4 +160,3 @@ def matches_request(msg: Dict, request_id: str) -> bool:
     if not isinstance(msg, dict) or "request_id" not in msg:
         return False
     return str(msg["request_id"]) == str(request_id)
-

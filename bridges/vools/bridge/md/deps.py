@@ -5,7 +5,6 @@ vools.bridge.md deps — TOML 依赖解析与检查
 优先使用 tomli (3.11+ tomllib)，降级到内置解析器。
 """
 
-
 __all__ = [
     "parse_toml",
     "DepsReport",
@@ -196,4 +195,3 @@ def _check_compiler_available(compiler: str) -> bool:
         return manager.is_available(compiler)
     except Exception:
         return False
-

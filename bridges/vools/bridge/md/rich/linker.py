@@ -14,12 +14,10 @@ import platform
 import subprocess
 from typing import Callable, Dict, Optional
 
-from ...core.compat.dataclass_compat import dataclass, field
 from ..errors import MDRichPathError, MDRichAccessDeniedError
 from .resolver import RichPathResolver, DEFAULT_ALLOWED_EXTENSIONS
 from .scanner import FileLink
 from .status import ok_status, error_status
-
 
 # ═══════════════════════════════════════════════════════
 # 类型检测（计划 D5 类型集合的超集：链接侧分类）
@@ -27,29 +25,72 @@ from .status import ok_status, error_status
 
 _EXT_KIND: Dict[str, str] = {
     # 文档
-    "pdf": "document", "doc": "document", "docx": "document",
-    "ppt": "document", "pptx": "document", "xls": "document", "xlsx": "document",
-    "odt": "document", "ods": "document", "odp": "document",
+    "pdf": "document",
+    "doc": "document",
+    "docx": "document",
+    "ppt": "document",
+    "pptx": "document",
+    "xls": "document",
+    "xlsx": "document",
+    "odt": "document",
+    "ods": "document",
+    "odp": "document",
     # 图片
-    "png": "image", "jpg": "image", "jpeg": "image", "gif": "image",
-    "webp": "image", "bmp": "image", "tiff": "image", "ico": "image",
+    "png": "image",
+    "jpg": "image",
+    "jpeg": "image",
+    "gif": "image",
+    "webp": "image",
+    "bmp": "image",
+    "tiff": "image",
+    "ico": "image",
     # svg（独立类型，计划 D5）
     "svg": "svg",
     # html
-    "html": "html", "htm": "html",
+    "html": "html",
+    "htm": "html",
     # 文本 / 代码
-    "txt": "text", "md": "text", "markdown": "text", "log": "text",
-    "csv": "text", "json": "json", "yaml": "text", "yml": "text",
-    "py": "text", "js": "text", "ts": "text", "java": "text", "c": "text",
-    "cpp": "text", "h": "text", "hpp": "text", "rs": "text", "go": "text",
-    "sh": "text", "ps1": "text", "bat": "text", "toml": "text", "ini": "text",
+    "txt": "text",
+    "md": "text",
+    "markdown": "text",
+    "log": "text",
+    "csv": "text",
+    "json": "json",
+    "yaml": "text",
+    "yml": "text",
+    "py": "text",
+    "js": "text",
+    "ts": "text",
+    "java": "text",
+    "c": "text",
+    "cpp": "text",
+    "h": "text",
+    "hpp": "text",
+    "rs": "text",
+    "go": "text",
+    "sh": "text",
+    "ps1": "text",
+    "bat": "text",
+    "toml": "text",
+    "ini": "text",
     "xml": "text",
     # 压缩包
-    "zip": "archive", "rar": "archive", "7z": "archive", "tar": "archive",
+    "zip": "archive",
+    "rar": "archive",
+    "7z": "archive",
+    "tar": "archive",
     "gz": "archive",
     # 音视频
-    "mp4": "video", "mkv": "video", "avi": "video", "mov": "video", "webm": "video",
-    "mp3": "audio", "wav": "audio", "flac": "audio", "ogg": "audio", "m4a": "audio",
+    "mp4": "video",
+    "mkv": "video",
+    "avi": "video",
+    "mov": "video",
+    "webm": "video",
+    "mp3": "audio",
+    "wav": "audio",
+    "flac": "audio",
+    "ogg": "audio",
+    "m4a": "audio",
 }
 
 
@@ -157,9 +198,7 @@ class FileLinkRouter:
         try:
             resolved = link.resolved_path or self.resolver.resolve(link.target)
         except (MDRichPathError, MDRichAccessDeniedError) as e:
-            link.status = error_status(
-                e.code if hasattr(e, "code") else "E_PATH_NOT_FOUND", str(e)
-            )
+            link.status = error_status(e.code or "E_PATH_NOT_FOUND", str(e))
             return False
         link.resolved_path = resolved
         if not os.path.exists(resolved):

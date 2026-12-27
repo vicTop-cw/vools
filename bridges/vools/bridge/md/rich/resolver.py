@@ -23,7 +23,6 @@ from typing import List, Optional
 from ..errors import (
     MDRichAccessDeniedError,
     MDRichPathError,
-    MDRichError,
 )
 
 #: @artifacts 引用前缀
@@ -31,11 +30,30 @@ ARTIFACTS_REF_PREFIX = "@artifacts"
 
 #: 允许的富内容扩展名白名单（open_file / open_result 场景）
 DEFAULT_ALLOWED_EXTENSIONS = (
-    ".pdf", ".doc", ".docx", ".ppt", ".pptx",
-    ".xls", ".xlsx", ".csv", ".tsv",
-    ".md", ".txt", ".html", ".htm",
-    ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".svg",
-    ".zip", ".mp4", ".mp3", ".wav",
+    ".pdf",
+    ".doc",
+    ".docx",
+    ".ppt",
+    ".pptx",
+    ".xls",
+    ".xlsx",
+    ".csv",
+    ".tsv",
+    ".md",
+    ".txt",
+    ".html",
+    ".htm",
+    ".jpg",
+    ".jpeg",
+    ".png",
+    ".gif",
+    ".webp",
+    ".bmp",
+    ".svg",
+    ".zip",
+    ".mp4",
+    ".mp3",
+    ".wav",
 )
 
 
@@ -113,7 +131,7 @@ class RichPathResolver:
 
     def _resolve_artifact(self, target: str) -> str:
         """@artifacts 引用解析：优先 artifacts/rich/，兼容旧命名与旧 tmp/。"""
-        name = target[len(ARTIFACTS_REF_PREFIX):].lstrip("/")
+        name = target[len(ARTIFACTS_REF_PREFIX) :].lstrip("/")
         if not name:
             raise MDRichPathError("@artifacts 缺少产物名", code="E_PATH_NOT_FOUND")
 

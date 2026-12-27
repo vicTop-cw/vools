@@ -12,9 +12,11 @@ vools.bridge.md.rich.renderer — 内嵌卡片渲染抽象
 
 import html as _html
 import re
-from typing import Optional
+from typing import List as _List, Optional
 
+from ...core.compat.dataclass_compat import dataclass, field
 from ..errors import MDRichRenderError
+from .scanner import ArtifactRef, FileLink, RichDoc
 
 # ═══════════════════════════════════════════════════════
 # 卡片结构常量
@@ -67,12 +69,7 @@ def escape_html(text: str) -> str:
 
 
 def _safe_attr(value: str) -> str:
-    return (
-        value.replace("&", "&amp;")
-        .replace('"', "&quot;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-    )
+    return value.replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;").replace(">", "&gt;")
 
 
 # ═══════════════════════════════════════════════════════
@@ -196,8 +193,10 @@ def render_source_card(
     if foldable:
         fold_btn = (
             '<button type="button" class="md-rich-btn" '
-            'data-rich-fold data-rich-block="' + block_attr + '">'
-            + (f'{safe_fold_label}' if safe_fold_label else '折叠')
+            'data-rich-fold data-rich-block="'
+            + block_attr
+            + '">'
+            + (f"{safe_fold_label}" if safe_fold_label else "折叠")
             + "</button>"
         )
         if collapsed:
@@ -219,7 +218,7 @@ def render_source_card(
         f"</span>"
         f"</div>"
         f'<pre class="md-rich-source" data-rich-source="{block_attr}"'
-        f'{source_attr}>'
+        f"{source_attr}>"
         f"<code>{escaped}</code>"
         f"</pre>"
         f"</div>"
@@ -229,11 +228,6 @@ def render_source_card(
 # ═══════════════════════════════════════════════════════
 # RichDoc 渲染（计划 §5.2 render()）
 # ═══════════════════════════════════════════════════════
-
-from typing import Dict, List as _List
-
-from ...core.compat.dataclass_compat import dataclass, field
-from .scanner import FileLink, RichDoc
 
 
 @dataclass
@@ -249,9 +243,7 @@ class RenderResult:
     hot_reload_patch: str = ""  # 由 hotreload 模块生成，宿主执行
 
 
-_LINK_BADGE_RE = re.compile(
-    r'<a href="([^"]*)" data-rich-link="(\d+)"[^>]*>(.*?)</a>', re.DOTALL
-)
+_LINK_BADGE_RE = re.compile(r'<a href="([^"]*)" data-rich-link="(\d+)"[^>]*>(.*?)</a>', re.DOTALL)
 
 #: 链接类型 → 徽标文案（kind 见 scanner.FileLink）
 _LINK_BADGE_TEXT = {
@@ -376,14 +368,9 @@ def _render_artifact_card(art, idx: int) -> str:
         try:
             with open(art.path, "rb") as fh:
                 data = fh.read()
-            mime = _ARTIFACT_MIME_BY_EXT.get(
-                _os.path.splitext(art.path)[1].lower(), "application/octet-stream"
-            )
+            mime = _ARTIFACT_MIME_BY_EXT.get(_os.path.splitext(art.path)[1].lower(), "application/octet-stream")
             b64 = _b64.b64encode(data).decode("ascii")
-            thumb = (
-                f'<img class="md-rich-art-thumb" src="data:{mime};base64,{b64}" '
-                f'alt="{name}" loading="lazy">'
-            )
+            thumb = f'<img class="md-rich-art-thumb" src="data:{mime};base64,{b64}" ' f'alt="{name}" loading="lazy">'
         except OSError:
             thumb = ""
 
@@ -406,30 +393,19 @@ def _render_body(doc: RichDoc, hot_reload: str) -> str:
 
     for svg in doc.inline_svgs:
         if svg.safe:
-            parts.append(
-                f'<div class="md-rich-svg" data-rich-svg="{svg.index}">{svg.safe}</div>'
-            )
+            parts.append(f'<div class="md-rich-svg" data-rich-svg="{svg.index}">{svg.safe}</div>')
 
     for frag in doc.inline_htmls:
         if not frag.safe:
             continue
         if hot_reload == "l2":
-            parts.append(
-                f'<section data-rich-l2="frag-{frag.index}" class="md-rich-frag">'
-                f"{frag.safe}</section>"
-            )
+            parts.append(f'<section data-rich-l2="frag-{frag.index}" class="md-rich-frag">' f"{frag.safe}</section>")
         else:
             parts.append(f'<section class="md-rich-frag">{frag.safe}</section>')
 
     if doc.artifacts:
-        cards = [
-            _render_artifact_card(art, i) for i, art in enumerate(doc.artifacts)
-        ]
-        parts.append(
-            '<section class="md-rich-artifacts" data-rich-artifacts="1">'
-            + "\n".join(cards)
-            + "</section>"
-        )
+        cards = [_render_artifact_card(art, i) for i, art in enumerate(doc.artifacts)]
+        parts.append('<section class="md-rich-artifacts" data-rich-artifacts="1">' + "\n".join(cards) + "</section>")
 
     return "\n".join(parts)
 
@@ -438,7 +414,7 @@ def build_preview_page(inner_html: str, *, frame_id: str = "__md_rich_preview__"
     """L1 热更新的外层预览页：iframe srcdoc 承载富内容文档。"""
     srcdoc = _safe_attr(inner_html)
     return (
-        "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n"
+        '<!DOCTYPE html>\n<html>\n<head>\n<meta charset="utf-8">\n'
         "</head>\n<body>\n"
         '<iframe id="' + frame_id + '" data-rich-l1 loading="lazy" '
         'style="width:100%;max-width:100%;height:96vh;'
@@ -470,18 +446,14 @@ def render(
 
     mode = parse_hot_reload_mode(hot_reload)
     body = _render_body(doc, mode)
-    inline_count = sum(1 for s in doc.inline_svgs if s.safe) + sum(
-        1 for h in doc.inline_htmls if h.safe
-    )
+    inline_count = sum(1 for s in doc.inline_svgs if s.safe) + sum(1 for h in doc.inline_htmls if h.safe)
 
-    allow_remote_images = bool(
-        doc.config and doc.config.allow_remote_images
-    )
+    allow_remote_images = bool(doc.config and doc.config.allow_remote_images)
     csp = build_csp(level=1, allow_remote_images=allow_remote_images)
 
     inner = (
-        "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n"
-        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+        '<!DOCTYPE html>\n<html>\n<head>\n<meta charset="utf-8">\n'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
         + csp.replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;")
         + "\n</head>\n<body>\n"
         + body
@@ -497,7 +469,7 @@ def render(
         html=html,
         csp=csp,
         links=list(doc.file_links),
-        open_requests=[l for l in doc.file_links if l.resolved_path],
+        open_requests=[link for link in doc.file_links if link.resolved_path],
         inline_count=inline_count,
         artifacts=list(doc.artifacts),
     )

@@ -306,13 +306,37 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Check whether package version already exists on PyPI
+        id: check_pypi
+        run: |
+          skip="$(python - <<'PY'
+          import tomllib
+          import urllib.error
+          import urllib.request
+          from pathlib import Path
+
+          version = tomllib.loads(Path("bridges/pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+          url = f"https://pypi.org/pypi/vools-bridges/{version}/json"
+          try:
+              with urllib.request.urlopen(url, timeout=20) as resp:
+                  print("true" if resp.status == 200 else "false")
+          except urllib.error.HTTPError as exc:
+              if exc.code != 404:
+                  raise
+              print("false")
+          PY
+          )"
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
+
       - name: Build package
+        if: steps.check_pypi.outputs.skip != 'true'
         run: |
           cd bridges
           pip install build
           python -m build
 
       - name: Publish to PyPI
+        if: steps.check_pypi.outputs.skip != 'true'
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: bridges/dist

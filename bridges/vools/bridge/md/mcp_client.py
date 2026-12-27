@@ -23,7 +23,6 @@ vools.bridge.md.mcp_client — 极简 MCP stdio 客户端（零第三方依赖�
     }
 """
 
-
 __all__ = [
     "MCPClient",
     "MCPClientError",
@@ -35,14 +34,11 @@ __all__ = [
 
 import json
 import os
-import re
 import shutil
 import subprocess
-import tempfile
 import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
-
 
 # ═══════════════════════════════════════════════════════
 # 常量
@@ -214,11 +210,14 @@ class MCPClient:
             raise MCPClientError(f"MCP 服务器启动失败: {e}", code="E_MCP_SPAWN")
 
         # initialize 握手
-        self._rpc("initialize", {
-            "protocolVersion": MCP_PROTOCOL_VERSION,
-            "capabilities": {"roots": {"listChanged": False}},
-            "clientInfo": {"name": "vools-bridge-md", "version": "0.1.0"},
-        })
+        self._rpc(
+            "initialize",
+            {
+                "protocolVersion": MCP_PROTOCOL_VERSION,
+                "capabilities": {"roots": {"listChanged": False}},
+                "clientInfo": {"name": "vools-bridge-md", "version": "0.1.0"},
+            },
+        )
 
         # notifications/initialized（不期待回执）
         self._send_notification("notifications/initialized")
@@ -229,10 +228,13 @@ class MCPClient:
         """关闭子进程。"""
         if self._proc:
             try:
-                self._send_notification("notifications/cancelled", {
-                    "requestId": self._req_id,
-                    "reason": "client closed",
-                })
+                self._send_notification(
+                    "notifications/cancelled",
+                    {
+                        "requestId": self._req_id,
+                        "reason": "client closed",
+                    },
+                )
             except Exception:
                 pass
             try:
@@ -276,10 +278,15 @@ class MCPClient:
                 "params": params,
             }
 
+            stdin = self._proc.stdin
+            stdout = self._proc.stdout
+            if stdin is None or stdout is None:
+                raise MCPClientError("MCP 服务器管道不可用", code="E_MCP_DISCONNECTED")
+
             line = json.dumps(payload, ensure_ascii=False) + "\n"
             try:
-                self._proc.stdin.write(line.encode("utf-8"))
-                self._proc.stdin.flush()
+                stdin.write(line.encode("utf-8"))
+                stdin.flush()
             except Exception as e:
                 raise MCPClientError(f"写入 MCP 请求失败: {e}", code="E_MCP_WRITE")
 
@@ -287,7 +294,7 @@ class MCPClient:
             deadline = time.time() + self._timeout
             while time.time() < deadline:
                 try:
-                    raw_line = self._proc.stdout.readline()
+                    raw_line = stdout.readline()
                 except Exception as e:
                     raise MCPClientError(f"读取 MCP 响应失败: {e}", code="E_MCP_READ")
 
@@ -335,12 +342,15 @@ class MCPClient:
         """发送 JSON-RPC notification（无 id，不期待回执）。"""
         if not self._proc:
             return
-        payload = {"jsonrpc": "2.0", "method": method}
+        stdin = self._proc.stdin
+        if stdin is None:
+            return
+        payload: Dict[str, Any] = {"jsonrpc": "2.0", "method": method}
         if params:
             payload["params"] = params
         try:
-            self._proc.stdin.write((json.dumps(payload) + "\n").encode("utf-8"))
-            self._proc.stdin.flush()
+            stdin.write((json.dumps(payload) + "\n").encode("utf-8"))
+            stdin.flush()
         except Exception:
             pass
 

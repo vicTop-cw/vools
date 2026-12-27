@@ -16,13 +16,11 @@ vools.bridge.md.rich.status — 富内容状态/错误模型与文案映射
 出口条件：status 文案映射全绿（每个错误码都有文案、OK 映射成功）。
 """
 
-
 __all__ = [
     "RichStatus",
     "message_for",
     "ok_status",
     "error_status",
-    "to_dict",
 ]
 
 from typing import Dict, Optional
@@ -83,4 +81,3 @@ def error_status(code: str, detail: Optional[str] = None) -> RichStatus:
     """构造失败状态（code 必须在 STATUS_MESSAGES 中，否则回退通用文案）。"""
     msg = STATUS_MESSAGES.get(code, "未知状态")
     return RichStatus(code=code, message=msg, ok=False, detail=detail)
-

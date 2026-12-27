@@ -14,32 +14,24 @@ vools.bridge.md.rich.sanitize — HTML 基础过滤（L1 静态）与 CSP 策略
 实现：纯标准库 html.parser 白名单过滤，不引入重型依赖（Apache-2.0 兼容）。
 """
 
-
 __all__ = [
     "L1Sanitizer",
     "sanitize_html_fragment",
     "build_csp",
     "build_csp_meta",
-    "handle_starttag",
-    "handle_startendtag",
-    "handle_endtag",
-    "handle_data",
-    "handle_comment",
-    "handle_decl",
-    "handle_pi",
     "L1_TAGS",
     "VOID_TAGS",
     "COMMON_ATTRS",
     "A_ATTRS",
     "IMG_ATTRS",
     "BANNED_SCHEMES",
-    "DANGEROUS_CONTAINERS",
     "SVG_TAGS",
     "SVG_ATTRS",
     "sanitize_svg",
 ]
 
 import re
+import xml.etree.ElementTree as _ET
 from html.parser import HTMLParser
 from typing import List, Tuple, Optional
 
@@ -52,21 +44,62 @@ from ..errors import MDRichSanitizeError
 L1_TAGS = frozenset(
     {
         # 结构
-        "article", "aside", "section", "header", "footer", "nav", "main",
-        "div", "span", "br", "hr",
+        "article",
+        "aside",
+        "section",
+        "header",
+        "footer",
+        "nav",
+        "main",
+        "div",
+        "span",
+        "br",
+        "hr",
         # 标题与段落
-        "h1", "h2", "h3", "h4", "h5", "h6", "p",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "p",
         # 列表
-        "ul", "ol", "li", "dl", "dt", "dd",
+        "ul",
+        "ol",
+        "li",
+        "dl",
+        "dt",
+        "dd",
         # 表格
-        "table", "thead", "tbody", "tfoot", "tr", "th", "td", "caption",
+        "table",
+        "thead",
+        "tbody",
+        "tfoot",
+        "tr",
+        "th",
+        "td",
+        "caption",
         # 行内语义
-        "strong", "em", "b", "i", "u", "s", "small", "mark", "sub", "sup",
-        "code", "pre", "blockquote", "q",
+        "strong",
+        "em",
+        "b",
+        "i",
+        "u",
+        "s",
+        "small",
+        "mark",
+        "sub",
+        "sup",
+        "code",
+        "pre",
+        "blockquote",
+        "q",
         # 链接与图片（属性经协议校验）
-        "a", "img",
+        "a",
+        "img",
         # 图片容器
-        "figure", "figcaption",
+        "figure",
+        "figcaption",
     }
 )
 
@@ -109,8 +142,22 @@ class L1Sanitizer(HTMLParser):
     """
 
     DANGEROUS_CONTAINERS = frozenset(
-        {"script", "style", "iframe", "object", "embed", "form", "input",
-         "button", "select", "textarea", "meta", "link", "base", "template"}
+        {
+            "script",
+            "style",
+            "iframe",
+            "object",
+            "embed",
+            "form",
+            "input",
+            "button",
+            "select",
+            "textarea",
+            "meta",
+            "link",
+            "base",
+            "template",
+        }
     )
 
     def __init__(self, allow_remote_images: bool = False):
@@ -271,12 +318,7 @@ class L1Sanitizer(HTMLParser):
 
 
 def _escape_attr(value: str) -> str:
-    return (
-        value.replace("&", "&amp;")
-        .replace('"', "&quot;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-    )
+    return value.replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;").replace(">", "&gt;")
 
 
 # ═══════════════════════════════════════════════════════
@@ -345,30 +387,48 @@ def build_csp_meta(level: int = 1, allow_remote_images: bool = False) -> str:
     """生成 <meta http-equiv="Content-Security-Policy" ...> 标签。"""
     policy = build_csp(level, allow_remote_images=allow_remote_images)
     escaped = policy.replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;")
-    return (
-        '<meta http-equiv="Content-Security-Policy" '
-        f'content="{escaped}">'
-    )
+    return '<meta http-equiv="Content-Security-Policy" ' f'content="{escaped}">'
 
 
 # ═══════════════════════════════════════════════════════
 # SVG 净化（计划 P2/P3：SVG sanitize 内联渲染）
 # ═══════════════════════════════════════════════════════
 
-import xml.etree.ElementTree as _ET
-
 #: SVG 元素白名单（静态矢量绘图子集；脚本/动画事件/外部对象一律拒绝）
 SVG_TAGS = frozenset(
     {
-        "svg", "g", "defs", "title", "desc",
-        "rect", "circle", "ellipse", "line", "polyline", "polygon", "path",
-        "text", "tspan",
-        "use", "symbol", "marker",
-        "linearGradient", "radialGradient", "stop",
-        "clipPath", "mask", "pattern",
+        "svg",
+        "g",
+        "defs",
+        "title",
+        "desc",
+        "rect",
+        "circle",
+        "ellipse",
+        "line",
+        "polyline",
+        "polygon",
+        "path",
+        "text",
+        "tspan",
+        "use",
+        "symbol",
+        "marker",
+        "linearGradient",
+        "radialGradient",
+        "stop",
+        "clipPath",
+        "mask",
+        "pattern",
         "image",
-        "filter", "feGaussianBlur", "feOffset", "feBlend", "feColorMatrix",
-        "feFlood", "feMerge", "feMergeNode",
+        "filter",
+        "feGaussianBlur",
+        "feOffset",
+        "feBlend",
+        "feColorMatrix",
+        "feFlood",
+        "feMerge",
+        "feMergeNode",
     }
 )
 
@@ -376,17 +436,48 @@ SVG_TAGS = frozenset(
 SVG_ATTRS = frozenset(
     {
         # 几何与视口
-        "viewbox", "width", "height", "x", "y", "cx", "cy", "r", "rx", "ry",
-        "d", "points", "x1", "y1", "x2", "y2", "dx", "dy",
-        "transform", "preserveaspectratio",
+        "viewbox",
+        "width",
+        "height",
+        "x",
+        "y",
+        "cx",
+        "cy",
+        "r",
+        "rx",
+        "ry",
+        "d",
+        "points",
+        "x1",
+        "y1",
+        "x2",
+        "y2",
+        "dx",
+        "dy",
+        "transform",
+        "preserveaspectratio",
         # 外观
-        "fill", "fill-opacity", "stroke", "stroke-width", "stroke-opacity",
-        "stroke-linecap", "stroke-linejoin", "stroke-dasharray", "opacity",
-        "offset", "stop-color", "stop-opacity",
+        "fill",
+        "fill-opacity",
+        "stroke",
+        "stroke-width",
+        "stroke-opacity",
+        "stroke-linecap",
+        "stroke-linejoin",
+        "stroke-dasharray",
+        "opacity",
+        "offset",
+        "stop-color",
+        "stop-opacity",
         # 文本
-        "font-size", "font-family", "text-anchor", "dominant-baseline",
+        "font-size",
+        "font-family",
+        "text-anchor",
+        "dominant-baseline",
         # 通用
-        "id", "class", "version",
+        "id",
+        "class",
+        "version",
     }
 )
 
@@ -482,4 +573,3 @@ def sanitize_svg(svg_text: str, *, max_size: int = 1048576) -> Tuple[str, List[s
         removed.append(f"serialize-error:{e}")
         return "", removed
     return safe, removed
-

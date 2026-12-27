@@ -9,7 +9,6 @@ vools.bridge.md parser — Markdown 即代码解析器
 复用 vools.md 的解析器提取代码块，再叠加 #! 指令解析。
 """
 
-
 __all__ = [
     "FileDirectives",
     "CodeBlock",
@@ -61,9 +60,9 @@ class CodeBlock:
     source_file: Optional[str] = None  # M3: 来源文件
     imported: bool = False  # M3: 是否来自 import
     # ── 折叠支持（新增）──
-    foldable: bool = False       # 是否可折叠（有 fold 指令即可）
-    collapsed: bool = False      # 默认是否收起
-    fold_label: str = ""         # 折叠按钮文案（默认 "点击展开"）
+    foldable: bool = False  # 是否可折叠（有 fold 指令即可）
+    collapsed: bool = False  # 默认是否收起
+    fold_label: str = ""  # 折叠按钮文案（默认 "点击展开"）
 
 
 @dataclass
@@ -362,4 +361,3 @@ def parse_md(md_path: str) -> ParsedMD:
         md_hash=md_hash,
         block_hashes=block_hashes,
     )
-

@@ -20,6 +20,14 @@ import time
 
 import pytest
 
+try:
+    from vools.reactive.monitoring.clipboard import ClipChangeType  # noqa: F401
+except Exception as _clip_exc:  # pragma: no cover - 平台缺失路径
+    pytest.skip(
+        f"vools.reactive 剪贴板能力不可用: {_clip_exc!r}",
+        allow_module_level=True,
+    )
+
 from vools.actus import (
     ClipChangeType,
     ClipData,

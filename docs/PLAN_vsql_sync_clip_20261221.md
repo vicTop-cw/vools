@@ -293,3 +293,27 @@ PY
   报 `ImportError`（非本轮 vsql 改动），`guards` 为既存问题，`publish` 上传
   PyPI 返回 `400 File already exists ('vools_bridges-0.9.2-py3-none-any.whl')`。
   这些剩余失败不在本次 vsql 范围内。
+
+## 11. 剩余 CI 失败清理（2026-12-27）
+
+- `lint`（`bridges/vools/bridge/md/`，21 files）：
+  - 修完 flake8 69 条：W391/E305/F401/W292/E402/F821/F822/E741/F841；
+  - `sanitize.py` / `status.py` / `webview2.py` 的 `__all__` 去掉不存在或内部符号，
+    `webview2.py` 的 `RichStatus` 注解改 `TYPE_CHECKING` 延迟导入；
+  - `bridges/vools/bridge/core/compat/dataclass_compat.py` 增加
+    `@dataclass_transform()`（仅 TYPE_CHECKING 导入 typing_extensions，运行期 no-op），
+    并在 `bridges/pyproject.toml` 设 `follow_imports = "silent"` +
+    `explicit_package_bases = true`，让 mypy 识别 compat dataclass；
+  - 对 `vools/bridge/md/` 运行 black（21 files reformatted，原本即未满足 black 基线）；
+  - 本机 `cd bridges && python -m flake8 vools/bridge/md/ && python -m black --check
+    vools/bridge/md/ && python -m mypy vools/bridge/md/` 全部通过。
+- `test-actus (3.9)`：`actus/tests/test_clipboard_integration.py` 在模块导入前检测
+  `vools.reactive.monitoring.clipboard`，不可用（Linux 无 `ctypes.wintypes`）时按文件
+  原注释 `pytest.skip(..., allow_module_level=True)`；Windows 真实剪贴板用例
+  `ACTUS_TEST_ALLOW_WSL=1` 实测 23 passed。
+- `publish`：`.github/workflows/ci.yml` 在 build/publish 前查询 PyPI 是否已有
+  `vools-bridges` 当前版本；已存在则跳过构建与上传（`0.9.2` 查询 200 → skip=true）。
+- `guards`：最新 run 的 job 日志为 runner shutdown signal（非测试失败）；本地同
+  3 个门禁文件 63 passed。
+- 本地回归：md 桥接/富内容相关 256 passed（1 个既有 Windows shell timeout 时序用例
+  单独复跑 5.1s > 4s，未改其实现；不在 CI test job 范围）；lint 工具链三项全过。

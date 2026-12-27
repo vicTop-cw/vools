@@ -2,7 +2,6 @@
 vools.bridge.md directives — #! 指令定义/解析/校验
 """
 
-
 __all__ = [
     "parse_block_directives",
     "validate_directives",
@@ -96,8 +95,7 @@ _DIRECTIVE_RE = re.compile(r'#!([a-zA-Z_][\w-]*)(?:=("[^"]*"|\'[^\']*\'|\S+))?')
 # 裸 key=value：值支持**带引号且含空格**（`title="Calculator App"`）。
 # 原模式值只取 `\S+`，于是 `title="Calculator App"` 被空格截断成 `"Calculator`，
 # 且引号原样保留（实测种子动作的 title 解析出 `'"Calculator"'`）。
-_BARE_KEY_RE = re.compile(
-    r'(?:^|\s)([a-zA-Z_][\w-]*)(?:=("[^"]*"|\'[^\']*\'|\S*))?(?=\s|$)')
+_BARE_KEY_RE = re.compile(r'(?:^|\s)([a-zA-Z_][\w-]*)(?:=("[^"]*"|\'[^\']*\'|\S*))?(?=\s|$)')
 
 
 def _strip_quotes(value: str) -> str:
@@ -106,12 +104,11 @@ def _strip_quotes(value: str) -> str:
         return value[1:-1]
     return value
 
+
 # 支持空格分隔值的指令（如 `#!import d.md`、`#!config path.toml`、`import d.md`）。
 # 这些指令的值通常是一个路径/URL/标识符，不含空格；
 # 其它指令（如 `#!run export=main`）仍走 `_BARE_KEY_RE`。
-_SPACE_VALUE_RE = re.compile(
-    r'#?(import|config|schema|url|target|format|role|out|on_error|workdir|prelude)\s+(\S+)'
-)
+_SPACE_VALUE_RE = re.compile(r"#?(import|config|schema|url|target|format|role|out|on_error|workdir|prelude)\s+(\S+)")
 
 
 def parse_block_directives(directive_str: str) -> Dict[str, str]:
@@ -245,8 +242,17 @@ def validate_directives(directives: Dict[str, str], language: str) -> List[str]:
     if "role" in directives:
         role = directives["role"].strip().lower()
         valid_roles = {
-            "deps", "runtime", "legacy", "gen-config", "action-config",
-            "data", "diagram", "math", "build", "template", "generic",
+            "deps",
+            "runtime",
+            "legacy",
+            "gen-config",
+            "action-config",
+            "data",
+            "diagram",
+            "math",
+            "build",
+            "template",
+            "generic",
         }
         if role and role not in valid_roles:
             errors.append(f"role 值只允许 {sorted(valid_roles)}: {directives['role']}")
@@ -288,18 +294,22 @@ def validate_directives(directives: Dict[str, str], language: str) -> List[str]:
     ):
         if directive_key in directives and directives[directive_key].strip():
             if language not in allowed_langs:
-                errors.append(
-                    f"{directive_key} 指令仅支持 {allowed_langs} 块（当前 {language}）"
-                )
+                errors.append(f"{directive_key} 指令仅支持 {allowed_langs} 块（当前 {language}）")
 
     # target 必须用于 database / protocol / build 块
     if "target" in directives and directives["target"].strip():
         allowed = (
-            "sql", "sqlite", "mysql", "postgresql", "pgsql", "http", "mcp",
-            "makefile", "make",
+            "sql",
+            "sqlite",
+            "mysql",
+            "postgresql",
+            "pgsql",
+            "http",
+            "mcp",
+            "makefile",
+            "make",
         )
         if language not in allowed:
             errors.append(f"target 指令仅支持 {allowed} 块（当前 {language}）")
 
     return errors
-

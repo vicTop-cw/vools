@@ -18,7 +18,6 @@ from ..parser import parse_md
 from .sanitize import sanitize_svg
 from .status import RichStatus, ok_status, error_status
 
-
 # ═══════════════════════════════════════════════════════
 # #!rich 文件级指令（计划 §2.3 / §3.3 D4）
 # ═══════════════════════════════════════════════════════
@@ -201,7 +200,7 @@ class RichDoc:
             "body_html": self.body_html,
             "inline_svgs": [vars(s) for s in self.inline_svgs],
             "inline_htmls": [vars(h) for h in self.inline_htmls],
-            "file_links": [l.to_dict() for l in self.file_links],
+            "file_links": [link.to_dict() for link in self.file_links],
             "artifacts": [vars(a) for a in self.artifacts],
             "config": self.config.to_dict() if self.config else None,
         }
@@ -291,11 +290,7 @@ def _extract_attr(html: str, name: str) -> Optional[str]:
 
 
 def _escape(text: str) -> str:
-    return (
-        text.replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-    )
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
 def _body_to_html(
@@ -392,19 +387,12 @@ def _inline_to_html(
         if lower.startswith(("http://", "https://")):
             # 远程图片（决策 2）：默认禁止；仅 allow_remote_images opt-in 放行
             status = (
-                ok_status("remote")
-                if allow_remote_images
-                else error_status("E_REMOTE_DISABLED", "远程图片未 opt-in")
+                ok_status("remote") if allow_remote_images else error_status("E_REMOTE_DISABLED", "远程图片未 opt-in")
             )
-            links_out.append(
-                FileLink(index=len(links_out), text=alt, target=src, kind="remote", status=status)
-            )
+            links_out.append(FileLink(index=len(links_out), text=alt, target=src, kind="remote", status=status))
             if allow_remote_images:
                 return f'<img src="{_escape(src)}" alt="{alt}">'
-            return (
-                f'<span class="md-rich-denied" title="远程图片未 opt-in">'
-                f"图片:{alt}</span>"
-            )
+            return f'<span class="md-rich-denied" title="远程图片未 opt-in">' f"图片:{alt}</span>"
         if base_dir and not lower.startswith(("data:", "#")):
             # 本地图片：文件不存在时降级占位（链接仍收集，渲染层可提示）
             candidate = src if os.path.isabs(src) else os.path.join(base_dir, src)
@@ -418,10 +406,7 @@ def _inline_to_html(
                         status=error_status("E_FILE_MISSING", "本地图片不存在"),
                     )
                 )
-                return (
-                    f'<span class="md-rich-missing" title="本地图片不存在">'
-                    f"图片:{alt}</span>"
-                )
+                return f'<span class="md-rich-missing" title="本地图片不存在">' f"图片:{alt}</span>"
         return f'<img src="{_escape(src)}" alt="{alt}">'
 
     def replace_link(m: re.Match) -> str:
@@ -447,14 +432,10 @@ def _inline_to_html(
             return f'<span class="md-rich-denied" title="远程链接未 opt-in">{text_}</span>'
         # 本地文件链接（相对路径 / file://）
         if lower.startswith("file://"):
-            resolved = target
             kind = "local"
         else:
-            resolved = target
             kind = "local"
-        links_out.append(
-            FileLink(index=len(links_out), text=text_, target=target, kind=kind)
-        )
+        links_out.append(FileLink(index=len(links_out), text=text_, target=target, kind=kind))
         return f'<a href="{_escape(target)}" data-rich-link="{len(links_out) - 1}">{text_}</a>'
 
     text = _IMG_MD_RE.sub(replace_img, text)
@@ -483,7 +464,7 @@ def scan_rich(
     Returns:
         RichDoc（正文 HTML + 顶层内联 SVG / 内嵌 HTML / 文件链接 / 产物引用）
     """
-    parsed = parse_md(md_path)
+    parse_md(md_path)
 
     # utf-8-sig：自动剥 BOM，避免 \ufeff#!rich 指令头失效
     with open(md_path, "r", encoding="utf-8-sig") as f:
@@ -526,23 +507,17 @@ def scan_rich(
                 safe = _escape(svg_text)
             else:
                 safe = svg_text
-            inline_svgs.append(
-                SVGFragment(index=len(inline_svgs), raw=svg_text, safe=safe, meta=meta)
-            )
+            inline_svgs.append(SVGFragment(index=len(inline_svgs), raw=svg_text, safe=safe, meta=meta))
             continue
         html_text, remaining = _extract_html_block(remaining)
         if html_text:
             from .sanitize import sanitize_html_fragment
 
             if len(html_text.encode("utf-8")) <= config.max_inline_size:
-                safe, _audit = sanitize_html_fragment(
-                    html_text, allow_remote_images=config.allow_remote_images
-                )
+                safe, _audit = sanitize_html_fragment(html_text, allow_remote_images=config.allow_remote_images)
             else:
                 safe = _escape(html_text)
-            inline_htmls.append(
-                HTMLFragment(index=len(inline_htmls), raw=html_text, safe=safe)
-            )
+            inline_htmls.append(HTMLFragment(index=len(inline_htmls), raw=html_text, safe=safe))
             continue
         break
 
@@ -572,9 +547,7 @@ def scan_rich(
                 mtime = os.path.getmtime(fpath)
             except OSError:
                 continue
-            artifacts.append(
-                ArtifactRef(name=fname, path=fpath, kind=guess_type(fpath), size=size, mtime=mtime)
-            )
+            artifacts.append(ArtifactRef(name=fname, path=fpath, kind=guess_type(fpath), size=size, mtime=mtime))
 
     return RichDoc(
         source_path=os.path.abspath(md_path),

@@ -24,12 +24,10 @@ vools.bridge.md.rich.host — P6 富内容宿主集成（内置查看器 + L1/L2
 
 from typing import Dict, Optional
 
-from ...core.compat.dataclass_compat import dataclass, field
+from ...core.compat.dataclass_compat import dataclass
 from ..webview2 import WebView2Config, WebView2Manager, WebView2Result
 from .hotreload import (
     HotReloadManager,
-    build_l1_patch,
-    build_l2_patch,
     extract_l2_regions,
     parse_hot_reload_mode,
 )
@@ -63,14 +61,10 @@ class PreviewSession:
         if self.mode == "l2":
             inner = render(doc, interactive=False, hot_reload="l2").html
             updates = extract_l2_regions(inner)
-            patch = (self.hr or HotReloadManager(mode="l2")).patch(
-                new_contents=updates
-            )
+            patch = (self.hr or HotReloadManager(mode="l2")).patch(new_contents=updates)
         else:
             inner = render(doc, interactive=False, hot_reload="l1").html
-            patch = (self.hr or HotReloadManager(mode="l1")).patch(
-                full_html=inner
-            )
+            patch = (self.hr or HotReloadManager(mode="l1")).patch(full_html=inner)
         if not patch:
             return ""
         pushed = self.manager.refresh_preview(self.block_id, patch)

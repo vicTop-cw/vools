@@ -40,7 +40,6 @@ vools.bridge.md webview2 — WebView2 (Chromium) 渲染引擎 v2.0
 ```
 """
 
-
 __all__ = [
     "WebView2Mode",
     "WebView2EventType",
@@ -58,29 +57,6 @@ __all__ = [
     "close_webview_window",
     "get_active_webview_windows",
     "execute_webview2_block",
-    "generate_html",
-    "run_webview2",
-    "send_message",
-    "execute_script",
-    "close_window",
-    "get_window",
-    "mode",
-    "active_windows",
-    "on_web_message_received",
-    "NATIVE",
-    "PYWEBVIEW",
-    "FALLBACK",
-    "READY",
-    "MESSAGE",
-    "EVENT",
-    "ERROR",
-    "WINDOW_CLOSE",
-    "WINDOW_RESIZE",
-    "CUSTOM",
-    "LIGHT",
-    "DARK",
-    "BLUE",
-    "MINIMAL",
 ]
 
 import os
@@ -93,10 +69,13 @@ import tempfile
 import uuid
 import subprocess
 import html
-from typing import Dict, List, Optional, Any, Callable, Union, Tuple
+from typing import Dict, List, Optional, Any, Callable, Union, Tuple, TYPE_CHECKING
 from enum import Enum
 
 from ..core.compat.dataclass_compat import dataclass, field
+
+if TYPE_CHECKING:
+    from .rich.status import RichStatus
 
 # ═══════════════════════════════════════════════════════
 # 枚举和常量
@@ -159,7 +138,9 @@ class WebView2Config:
     context_menu: bool = True  # 是否启用右键菜单
     user_data_dir: Optional[str] = None  # 用户数据目录
     csp_policy: str = "l1"  # 内容安全策略档位：off=不注入 / l1=L1 基线（计划 §5，决策 3）
-    rich_open_root: Optional[str] = None  # P4 open_file 协议：允许打开的文件根目录（md 目录）；None 时不启用文件链接跳转
+    rich_open_root: Optional[str] = (
+        None  # P4 open_file 协议：允许打开的文件根目录（md 目录）；None 时不启用文件链接跳转
+    )
 
 
 @dataclass
@@ -213,9 +194,7 @@ def _is_allowed_navigation(uri: str) -> bool:
         return True
     if low.startswith("file:"):
         return True
-    if low.startswith(
-        ("http://127.0.0.1", "http://localhost", "https://127.0.0.1", "https://localhost")
-    ):
+    if low.startswith(("http://127.0.0.1", "http://localhost", "https://127.0.0.1", "https://localhost")):
         return True
     return False
 
@@ -729,9 +708,7 @@ class WebView2Manager:
         kwargs 透传 _prepare_preview_config 的命名参数
         （rich_open_root / user_data_dir / width / height / title / csp_policy）。
         """
-        config, block_id = self._prepare_preview_config(
-            html_content, config, block_id, **kwargs
-        )
+        config, block_id = self._prepare_preview_config(html_content, config, block_id, **kwargs)
         return self.run_webview2(html_content, config, block_id=block_id)
 
     def refresh_preview(self, block_id: str, patch: str) -> bool:
@@ -1354,4 +1331,3 @@ def execute_webview2_block(block_content: str, directives: Dict, context: Dict, 
         output["error"] = result.error
 
     return json.dumps(output, ensure_ascii=False, indent=2), "", 0
-
